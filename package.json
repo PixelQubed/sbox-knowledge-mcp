@@ -1,0 +1,50 @@
+{
+  "name": "sbox-knowledge-mcp",
+  "version": "1.0.0",
+  "description": "The goal of this project is to create an all inclusive mcp server that serves up knowledge from sbox api dumps, public sbox projects, and sbox-docs.",
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "tsx src/server.ts",
+    "fetch-link": "tsx src/fetch-link.ts",
+    "pipeline": "tsx src/run-pipeline.ts",
+    "pipeline:local": "tsx src/run-pipeline.ts --local",
+    "setup": "tsx src/start.ts",
+    "setup:skip-index": "tsx src/start.ts --skip-index",
+    "setup:skip-repos": "tsx src/start.ts --skip-repos",
+    "setup:skip-docs": "tsx src/start.ts --skip-docs",
+    "build-docs": "tsx src/docs/build-docs-index.ts",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PaperJetStudio/sbox-knowledge-mcp.git"
+  },
+  "keywords": [
+    "sbox",
+    "mcp",
+    "api",
+    "knowledge"
+  ],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/PaperJetStudio/sbox-knowledge-mcp/issues"
+  },
+  "homepage": "https://github.com/PaperJetStudio/sbox-knowledge-mcp#readme",
+  "dependencies": {
+    "@huggingface/transformers": "^4.2.0",
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "lunr": "^2.3.9",
+    "playwright": "^1.62.1",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/lunr": "^2.3.7",
+    "@types/node": "^26.1.2",
+    "tsx": "^4.23.1",
+    "typescript": "^7.0.2"
+  }
+}

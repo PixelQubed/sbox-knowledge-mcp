@@ -1,0 +1,503 @@
+import { existsSync, readFileSync, readdirSync } from "fs";
+import { resolve, dirname } from "path";
+import { execSync } from "child_process";
+import { fileURLToPath } from "url";
+import { z } from "zod";
+import type { ApiType, ApiMethod, ApiField, TypeIndexEntry } from "../index/schema.js";
+import {
+  loadIndex,
+  searchTypes,
+  searchMembers,
+  getTypeDetails,
+  findByAttribute,
+} from "../index/loader.js";
+import { search } from "../index/search.js";
+import { searchDocs, getDoc } from "../index/docs-search.js";
+
+export const tools = {
+  search_api: {
+    description:
+      "Search the s&box API for types, methods, and properties. " +
+      "Uses lunr for fast keyword matching, with optional semantic re-ranking " +
+      "for better relevance on natural-language queries like 'how do I spawn an entity'. " +
+      "Returns matching API members with their summaries. " +
+      "Use this to discover classes, methods, and events relevant to your task.",
+    inputSchema: {
+      query: z.string().describe("Search query, e.g. 'DamageInfo' or 'spawn entity'"),
+      kind: z
+        .enum(["type", "method", "property", "field", "constructor", "all"])
+        .optional()
+        .default("all")
+        .describe("Filter by member kind"),
+      semantic: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("Enable semantic re-ranking for natural language queries"),
+    },
+  },
+
+  get_type: {
+    description:
+      "Get complete information about a specific s&box type. " +
+      "Returns base type, methods, properties, fields, attributes, and documentation. " +
+      "Use this after discovering a type name via search_api.",
+    inputSchema: {
+      fullName: z
+        .string()
+        .describe("Fully qualified type name, e.g. 'Sandbox.DamageInfo' or 'Sandbox.Pawn'"),
+    },
+  },
+
+  find_usages: {
+    description:
+      "Find everywhere a given type is used across the s&box API. " +
+      "Shows types that use it as a return type, parameter type, property type, or field type. " +
+      "Helpful for understanding how a type fits into the larger API.",
+    inputSchema: {
+      fullName: z
+        .string()
+        .describe("Fully qualified type name to find usages of"),
+    },
+  },
+
+  find_by_attribute: {
+    description:
+      "Find all API members decorated with a specific attribute. " +
+      "Useful for finding patterns like all [Rpc] methods, all [ConVar] properties, " +
+      "all [Event] attributes, or all types inheriting from a base class.",
+    inputSchema: {
+      attribute: z
+        .string()
+        .describe("Attribute or base type to search for, e.g. 'Rpc', 'GameEvent', 'ConVar'"),
+    },
+  },
+
+  get_examples: {
+    description:
+      "Get curated usage examples for a specific s&box type or concept. " +
+      "These are hand-written examples showing idiomatic usage patterns. " +
+      "Use 'repos' to list known public s&box repositories that contain full example projects.",
+    inputSchema: {
+      topic: z
+        .string()
+        .describe("Topic to find examples for, e.g. 'Pawn', 'Rpc', 'UI', 'Inventory', or 'repos' to list repositories"),
+    },
+  },
+
+  get_sbox_source: {
+    description:
+      "Scrape source code from a s&box platform repo (sbox.game/{owner}/{project}/source). " +
+      "Launches a headless browser to render the Blazor page and extract the source content. " +
+      "Without a file path, lists all files in the repo with their doc summaries. " +
+      "With a file path, shows the full source of that file. " +
+      "Use this when you need to read actual code from a s&box repo that isn't mirrored on GitHub.",
+    inputSchema: {
+      url: z
+        .string()
+        .describe("Full URL to the source page, e.g. 'https://sbox.game/facepunch/ss2/source'"),
+      file: z
+        .string()
+        .optional()
+        .describe("Optional file path within the repo, e.g. 'code/MyPawn.cs'"),
+    },
+  },
+
+  search_docs: {
+    description:
+      "Search the s&box engine documentation (from the Facepunch/sbox-docs repo). " +
+      "Searches across all 200+ markdown docs covering features, code, networking, " +
+      "rendering, UI, gameplay, and more. " +
+      "Returns matching doc sections with headings and excerpts. " +
+      "Use this for conceptual and 'how to' questions that go beyond the API reference.",
+    inputSchema: {
+      query: z
+        .string()
+        .describe("Search query, e.g. 'network RPC ownership' or 'HUD panels'"),
+      category: z
+        .string()
+        .optional()
+        .describe("Optional filter by top-level category, e.g. 'networking', 'ui', 'rendering', 'code'"),
+      limit: z
+        .number()
+        .optional()
+        .default(10)
+        .describe("Max results to return"),
+    },
+  },
+
+  get_doc: {
+    description:
+      "Get the full content of a specific s&box documentation page. " +
+      "Use search_docs first to find the relevant doc, then call this with its path. " +
+      "Returns the complete markdown content of the doc.",
+    inputSchema: {
+      path: z
+        .string()
+        .describe("Doc path, e.g. 'networking/rpc-messages' or 'networking/rpc-messages.md'"),
+    },
+  },
+};
+
+export type ToolName = keyof typeof tools;
+
+export async function handleToolCall(
+  name: ToolName,
+  args: Record<string, unknown>
+): Promise<string> {
+  const index = loadIndex();
+  const typeDetails = getTypeDetails();
+
+  switch (name) {
+    case "search_api": {
+      const query = args.query as string;
+      const kind = (args.kind as string) ?? "all";
+      const semantic = args.semantic !== false;
+      const results: string[] = [];
+
+      const { types, members } = await search(query, {
+        kind: kind === "all" ? undefined : (kind as any),
+        limit: 20,
+        semantic,
+      });
+
+      if (types.length > 0) {
+        results.push("## Types\n");
+        for (const t of types) {
+          results.push(formatTypeEntry(t));
+        }
+        results.push("");
+      }
+
+      if (members.length > 0) {
+        results.push("## Members\n");
+        for (const m of members) {
+          const entry = index.types[m.typeName];
+          const brief = entry?.Summary?.slice(0, 120) ?? "";
+          results.push(
+            `- **${m.id}** (${m.kind})${brief ? ` — ${brief}` : ""}`
+          );
+        }
+        results.push("");
+      }
+
+      if (results.length === 0) {
+        return `No results found for "${query}". Try broader or different search terms.`;
+      }
+      return results.join("\n");
+    }
+
+    case "get_type": {
+      const fullName = args.fullName as string;
+      const t = typeDetails.get(fullName);
+      if (!t) {
+        return `Type "${fullName}" not found. Use search_api to find the correct name.`;
+      }
+      return formatFullType(t);
+    }
+
+    case "find_usages": {
+      const fullName = args.fullName as string;
+      const t = typeDetails.get(fullName);
+      if (!t) {
+        return `Type "${fullName}" not found. Use search_api to find the correct name.`;
+      }
+
+      const usages: string[] = [];
+
+      for (const other of typeDetails.values()) {
+        if (other.FullName === fullName) continue;
+
+        for (const m of [...(other.Methods ?? []), ...(other.Constructors ?? [])]) {
+          if ("ReturnType" in m && (m as ApiMethod).ReturnType === fullName) {
+            usages.push(`- Return type of **${m.FullName}**`);
+          }
+          for (const p of m.Parameters ?? []) {
+            if (p.Type === fullName) {
+              usages.push(`- Parameter \`${p.Name}\` of **${m.FullName}**`);
+            }
+          }
+        }
+        for (const p of other.Properties ?? []) {
+          if (p.ReturnType === fullName) {
+            usages.push(`- Type of property **${p.FullName}**`);
+          }
+        }
+        for (const f of other.Fields ?? []) {
+          if ((f as ApiField).FieldType === fullName) {
+            usages.push(`- Type of field **${f.FullName}**`);
+          }
+        }
+      }
+
+      if (usages.length === 0 && t.BaseType) {
+        const subtypes = [...typeDetails.values()]
+          .filter((st) => st.BaseType === fullName)
+          .map((st) => `- **${st.FullName}** extends ${fullName}`);
+        usages.push(...subtypes);
+      }
+
+      if (t.BaseType) {
+        usages.push(`- **${t.FullName}** extends **${t.BaseType}**`);
+      }
+
+      if (usages.length === 0) {
+        return `No usages found for "${fullName}" in the API schema.`;
+      }
+      return `## Usages of ${fullName}\n\n${usages.join("\n")}`;
+    }
+
+    case "find_by_attribute": {
+      const attr = args.attribute as string;
+      const matches = findByAttribute(attr, index);
+
+      const results: string[] = [];
+      let count = 0;
+      for (const m of matches) {
+        if (count > 50) {
+          results.push(`... and ${matches.length - 50} more`);
+          break;
+        }
+        const typeEntry = index.types[m.targetType];
+        const suffix = typeEntry?.Summary
+          ? ` — ${typeEntry.Summary.slice(0, 100)}`
+          : "";
+        results.push(`- **${m.id}** (${m.targetType})${suffix}`);
+        count++;
+      }
+
+      if (results.length === 0) {
+        return `No members found with attribute matching "${attr}".`;
+      }
+      return `## Members with \`${attr}\`\n\n${results.join("\n")}`;
+    }
+
+    case "get_examples": {
+      const topic = (args.topic as string).toLowerCase();
+      const __dirname = dirname(fileURLToPath(import.meta.url));
+      const examplesPath = resolve(__dirname, "../../examples");
+
+      const isRepos = topic === "repos" || topic === "repositories" || topic === "projects";
+      const exampleFile = isRepos
+        ? resolve(examplesPath, "repos.txt")
+        : resolve(examplesPath, `${topic}.md`);
+
+      if (!existsSync(exampleFile)) {
+        // List available examples
+        const available = readdirSync(examplesPath)
+          .filter((f) => f.endsWith(".md") || (isRepos && f.endsWith(".txt")))
+          .map((f) => f.replace(/\.(md|txt)$/, ""));
+        const hint = available.length > 0 ? ` Available topics: ${available.join(", ")}.` : "";
+        return `No examples found for "${topic}".${hint}`;
+      }
+      return readFileSync(exampleFile, "utf-8");
+    }
+
+    case "get_sbox_source": {
+      const url = args.url as string;
+      if (!url.includes("sbox.game")) {
+        return "This tool only works with sbox.game source URLs.";
+      }
+
+      const __dirname = dirname(fileURLToPath(import.meta.url));
+      const scriptPath = resolve(__dirname, "scrape-sbox-source.ts");
+      const fileArg = args.file ? ` "${args.file}"` : "";
+
+      try {
+        const result = execSync(
+          `npx tsx "${scriptPath}" "${url}"${fileArg}`,
+          {
+            encoding: "utf-8",
+            timeout: 120000,
+            maxBuffer: 50 * 1024 * 1024,
+          }
+        );
+        return result;
+      } catch (e: any) {
+        return `Failed to scrape source: ${e.stderr || e.message}`;
+      }
+    }
+
+    case "search_docs": {
+      const query = args.query as string;
+      const category = args.category as string | undefined;
+      const limit = (args.limit as number) ?? 10;
+
+      let hits;
+      try {
+        hits = searchDocs(query, { category, limit });
+      } catch (e: any) {
+        return `Docs index not available: ${e.message}`;
+      }
+
+      if (hits.length === 0) {
+        return `No docs found for "${query}". Try different terms or a broader query.`;
+      }
+
+      const lines: string[] = [
+        `## Docs matching "${query}"\n`,
+        ...hits.map(
+          (h, i) =>
+            `${i + 1}. **${h.title}** — \`${h.heading}\` (${h.path})\n` +
+            `   ${h.excerpt}`
+        ),
+      ];
+      return lines.join("\n");
+    }
+
+    case "get_doc": {
+      const path = (args.path as string).replace(/^\.md$/, "").replace(/^\.\//, "");
+      const doc = getDoc(path);
+      if (!doc) {
+        return `Doc "${path}" not found. Use search_docs to find available docs.`;
+      }
+
+      const out: string[] = [`# ${doc.title}`, `**Category:** ${doc.category}`, `**Path:** ${doc.path}`, ""];
+      for (const section of doc.sections) {
+        out.push(`## ${section.heading}`, "", section.content, "");
+      }
+      return out.join("\n");
+    }
+
+    default:
+      return `Unknown tool: ${name}`;
+  }
+}
+
+function formatTypeEntry(t: TypeIndexEntry): string {
+  let kind = "class";
+  if (t.IsInterface) kind = "interface";
+  else if (t.IsEnum) kind = "enum";
+  else if (t.IsStruct) kind = "struct";
+
+  const label = `- **${t.FullName}** (${kind})`;
+  const meta = [t.BaseType ? `: ${t.BaseType}` : "", t.Group ? ` [${t.Group}]` : ""]
+    .filter(Boolean)
+    .join("");
+  const summary = t.Summary ? ` — ${t.Summary.slice(0, 150)}` : "";
+
+  return `${label}${meta}${summary}`;
+}
+
+function formatFullType(t: ApiType): string {
+  const lines: string[] = [];
+
+  let kind = "class";
+  if (t.IsInterface) kind = "interface";
+  else if (t.IsEnum) kind = "enum";
+  else if (t.IsValueType && !t.IsEnum) kind = "struct";
+  else if (t.IsAttribute) kind = "attribute";
+
+  lines.push(`# ${t.FullName} (${kind})`);
+
+  if (t.Documentation?.Summary) {
+    lines.push(`\n${t.Documentation.Summary}`);
+  }
+
+  const meta: string[] = [];
+  if (t.BaseType) meta.push(`Base: \`${t.BaseType}\``);
+  if (t.Assembly) meta.push(`Assembly: ${t.Assembly}`);
+  if (t.Group) meta.push(`Group: ${t.Group}`);
+  if (meta.length) lines.push(`\n${meta.join(" | ")}`);
+
+  if (t.Attributes?.length) {
+    const attrs = t.Attributes.map((a) => {
+      const args = a.ConstructorArguments?.length
+        ? `(${a.ConstructorArguments.join(", ")})`
+        : "";
+      return `[\`${a.FullName}${args}\`]`;
+    }).join("\n");
+    lines.push(`\n## Attributes\n${attrs}`);
+  }
+
+  if (t.Documentation?.Remarks) {
+    lines.push(`\n## Remarks\n${t.Documentation.Remarks}`);
+  }
+
+  if (t.Properties?.length) {
+    const sorted = [...t.Properties].filter((p) => p.IsPublic);
+    if (sorted.length) {
+      lines.push(`\n## Properties (${sorted.length})`);
+      for (const p of sorted) {
+        const flags = [
+          p.IsStatic ? "static" : "",
+          p.IsVirtual ? "virtual" : "",
+          p.IsOverride ? "override" : "",
+          p.IsProtected ? "protected" : "",
+        ].filter(Boolean);
+        const flagStr = flags.length ? `[${flags.join(" ")}] ` : "";
+        const summary = p.Documentation?.Summary
+          ? ` — ${p.Documentation.Summary.slice(0, 100)}`
+          : "";
+        lines.push(
+          `- ${flagStr}**${p.Name}** : \`${p.ReturnType}\`${summary}`
+        );
+      }
+    }
+  }
+
+  if (t.Methods?.length) {
+    const sorted = [...t.Methods].filter((m) => m.IsPublic);
+    if (sorted.length) {
+      lines.push(`\n## Methods (${sorted.length})`);
+      for (const m of sorted) {
+        const flags = [
+          m.IsStatic ? "static" : "",
+          m.IsVirtual ? "virtual" : "",
+          m.IsOverride ? "override" : "",
+          m.IsProtected ? "protected" : "",
+          m.IsExtension ? "extension" : "",
+        ].filter(Boolean);
+        const flagStr = flags.length ? `[${flags.join(" ")}] ` : "";
+        const params = (m.Parameters ?? [])
+          .map((p) => {
+            const mods = [p.Out ? "out " : "", p.Ref ? "ref " : "", p.In ? "in " : ""].join("");
+            const def = p.Default ? ` = ${p.Default}` : "";
+            return `${mods}\`${p.Type}\` ${p.Name}${def}`;
+          })
+          .join(", ");
+        const summary = m.Documentation?.Summary
+          ? ` — ${m.Documentation.Summary.slice(0, 100)}`
+          : "";
+        lines.push(
+          `- ${flagStr}**${m.Name}**(${params}) : \`${m.ReturnType}\`${summary}`
+        );
+      }
+    }
+  }
+
+  if (t.Constructors?.length) {
+    const sorted = [...t.Constructors].filter((c) => c.IsPublic);
+    if (sorted.length) {
+      lines.push(`\n## Constructors (${sorted.length})`);
+      for (const c of sorted) {
+        const params = (c.Parameters ?? [])
+          .map((p) => {
+            const def = p.Default ? ` = ${p.Default}` : "";
+            return `\`${p.Type}\` ${p.Name}${def}`;
+          })
+          .join(", ");
+        lines.push(`- **${t.Name}**(${params})`);
+      }
+    }
+  }
+
+  if (t.Fields?.length) {
+    const sorted = [...t.Fields].filter((f) => f.IsPublic);
+    if (sorted.length) {
+      lines.push(`\n## Fields (${sorted.length})`);
+      for (const f of sorted) {
+        const flags = [
+          f.IsStatic ? "static" : "",
+        ].filter(Boolean);
+        const flagStr = flags.length ? `[${flags.join(" ")}] ` : "";
+        const summary = f.Documentation?.Summary
+          ? ` — ${f.Documentation.Summary.slice(0, 100)}`
+          : "";
+        lines.push(`- ${flagStr}**${f.Name}** : \`${f.FieldType}\`${summary}`);
+      }
+    }
+  }
+
+  return lines.join("\n");
+}

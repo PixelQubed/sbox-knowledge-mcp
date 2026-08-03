@@ -1,0 +1,129 @@
+import lunr from "lunr";
+import { existsSync, readFileSync } from "fs";
+import { resolve } from "path";
+import type { DocsIndex, DocEntry } from "./schema.js";
+
+let cachedDocs: DocsIndex | null = null;
+let lunrIdx: lunr.Index | null = null;
+let docByPath = new Map<string, DocEntry>();
+
+function docsPath(): string {
+  return resolve(process.cwd(), "index", "docs.json");
+}
+
+function loadDocs(): DocsIndex {
+  if (cachedDocs) return cachedDocs;
+  const path = docsPath();
+  if (!existsSync(path)) {
+    throw new Error(
+      `Docs index not found at ${path}. Run 'npm run build-docs' after cloning sbox-docs.`
+    );
+  }
+  cachedDocs = JSON.parse(readFileSync(path, "utf-8")) as DocsIndex;
+  docByPath = new Map(cachedDocs.docs.map((d) => [d.path, d]));
+  return cachedDocs;
+}
+
+function buildLunr(): lunr.Index {
+  if (lunrIdx) return lunrIdx;
+  const docs = loadDocs();
+
+  const builder = new lunr.Builder();
+  builder.ref("id");
+  builder.field("title", { boost: 3 });
+  builder.field("category", { boost: 2 });
+  builder.field("heading");
+  builder.field("content");
+
+  for (const doc of docs.docs) {
+    for (let i = 0; i < doc.sections.length; i++) {
+      const section = doc.sections[i];
+      const id = `${doc.id}::${i}`;
+      builder.add({
+        id,
+        title: doc.title,
+        category: doc.category,
+        heading: section.heading,
+        content: section.content,
+      });
+    }
+  }
+
+  lunrIdx = builder.build();
+  console.error(
+    `docs lunr index: ${docs.docCount} docs, ${docs.sectionCount} sections`
+  );
+  return lunrIdx;
+}
+
+export interface DocsSearchHit {
+  docId: string;
+  title: string;
+  category: string;
+  path: string;
+  heading: string;
+  score: number;
+  excerpt: string;
+}
+
+export function searchDocs(
+  query: string,
+  options?: { category?: string; limit?: number }
+): DocsSearchHit[] {
+  const docs = loadDocs();
+  const idx = buildLunr();
+  const category = options?.category;
+  const limit = options?.limit ?? 10;
+
+  let results: lunr.Index.Result[];
+  try {
+    results = idx.search(query);
+  } catch {
+    return [];
+  }
+
+  const hits: DocsSearchHit[] = [];
+  const seenSections = new Set<string>();
+
+  for (const r of results) {
+    const [docId, sectionIdxStr] = r.ref.split("::");
+    const sectionIdx = parseInt(sectionIdxStr, 10);
+
+    const doc = docs.docs.find((d) => d.id === docId);
+    if (!doc) continue;
+    if (category && doc.category !== category) continue;
+
+    const section = doc.sections[sectionIdx];
+    if (!section) continue;
+    if (seenSections.has(r.ref)) continue;
+    seenSections.add(r.ref);
+
+    // Build a compact excerpt
+    const content = section.content.replace(/\s+/g, " ").trim();
+    const excerpt = content.length > 300 ? content.slice(0, 300) + "…" : content;
+
+    hits.push({
+      docId: doc.id,
+      title: doc.title,
+      category: doc.category,
+      path: doc.path,
+      heading: section.heading,
+      score: r.score,
+      excerpt,
+    });
+
+    if (hits.length >= limit) break;
+  }
+
+  return hits;
+}
+
+export function getDoc(path: string): DocEntry | undefined {
+  const docs = loadDocs();
+  return docByPath.get(path) ?? docs.docs.find((d) => d.id === path);
+}
+
+export function docsIndexInfo(): string {
+  const docs = loadDocs();
+  return `${docs.docCount} docs, ${docs.sectionCount} sections`;
+}

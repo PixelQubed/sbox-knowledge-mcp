@@ -1,0 +1,11 @@
+node_modules/
+dist/
+index/index.json
+index/types.json
+index/docs.json
+docs/sbox-docs/
+pipeline/SboxKnowledgePipeline/bin/
+pipeline/SboxKnowledgePipeline/obj/
+*.nupkg
+**/ms-playwright/
+repos/
