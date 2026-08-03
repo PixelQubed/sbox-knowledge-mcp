@@ -10,7 +10,7 @@ npm install
 
 # 2. Build the index from the latest api.json
 #    Visit https://sbox.game/api/schema, download api.json, then:
-dotnet run --project pipeline/SboxKnowledgePipeline -- <path-to-api.json>
+npm run setup
 
 # 3. Build the MCP server
 npm run build
@@ -53,5 +53,5 @@ The pipeline downloads/reads the api.json, deserializes it using Facepunch.Assem
 - `index/types.json` — Full type definitions with all public members and docs
 
 ```bash
-dotnet run --project pipeline/SboxKnowledgePipeline
+npm run setup
 ```
