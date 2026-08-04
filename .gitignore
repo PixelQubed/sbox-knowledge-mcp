@@ -3,7 +3,7 @@ dist/
 index/index.json
 index/types.json
 index/docs.json
-docs/sbox-docs/
+docs/*/
 pipeline/SboxKnowledgePipeline/bin/
 pipeline/SboxKnowledgePipeline/obj/
 *.nupkg

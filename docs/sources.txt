@@ -1,0 +1,9 @@
+# Doc sources to index. Format per line:  name|clone-url|subdir
+# name  = stable id used as the docs source filter (e.g. search_docs source="shaders")
+# url   = git clone URL
+# subdir= optional subdirectory inside the repo where the .md files live (omit for repo root)
+#
+# Example:
+# shaders|https://github.com/you/shaders-docs|docs
+sbox-docs|https://github.com/Facepunch/sbox-docs|docs
+shaders|https://github.com/wheatleymf/shaders|

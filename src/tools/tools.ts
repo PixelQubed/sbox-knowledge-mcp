@@ -118,6 +118,10 @@ export const tools = {
         .string()
         .optional()
         .describe("Optional filter by top-level category, e.g. 'networking', 'ui', 'rendering', 'code'"),
+      source: z
+        .string()
+        .optional()
+        .describe("Optional filter by doc source repo name (e.g. 'sbox-docs', or a shaders repo if configured)"),
       limit: z
         .number()
         .optional()
@@ -321,11 +325,12 @@ export async function handleToolCall(
     case "search_docs": {
       const query = args.query as string;
       const category = args.category as string | undefined;
+      const source = args.source as string | undefined;
       const limit = (args.limit as number) ?? 10;
 
       let hits;
       try {
-        hits = searchDocs(query, { category, limit });
+        hits = searchDocs(query, { category, source, limit });
       } catch (e: any) {
         return `Docs index not available: ${e.message}`;
       }
@@ -352,7 +357,7 @@ export async function handleToolCall(
         return `Doc "${path}" not found. Use search_docs to find available docs.`;
       }
 
-      const out: string[] = [`# ${doc.title}`, `**Category:** ${doc.category}`, `**Path:** ${doc.path}`, ""];
+      const out: string[] = [`# ${doc.title}`, `**Source:** ${doc.source}`, `**Category:** ${doc.category}`, `**Path:** ${doc.path}`, ""];
       for (const section of doc.sections) {
         out.push(`## ${section.heading}`, "", section.content, "");
       }

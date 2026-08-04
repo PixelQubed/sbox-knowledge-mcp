@@ -1,37 +1,16 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { existsSync } from "fs";
 import { resolve } from "path";
 import { randomUUID } from "crypto";
 import { networkInterfaces } from "os";
 import { createServer, IncomingMessage, ServerResponse } from "http";
-import { tools, handleToolCall } from "./tools/tools.js";
+import { createMcpServer, printTools, SERVER_NAME, SERVER_VERSION } from "./server-factory.js";
 
 const PORT = parseInt(process.env.PORT || "3099");
 const INDEX_DIR = resolve(process.cwd(), "index");
 const hasIndex = existsSync(resolve(INDEX_DIR, "index.json")) &&
   existsSync(resolve(INDEX_DIR, "types.json"));
 const hasDocs = existsSync(resolve(INDEX_DIR, "docs.json"));
-
-const server = new McpServer({
-  name: "sbox-knowledge-mcp",
-  version: "1.0.0",
-  description:
-    "Serves s&box engine API knowledge to AI agents. Query types, methods, " +
-    "properties, attributes, and usage examples from the s&box API schema.",
-});
-
-for (const [name, def] of Object.entries(tools)) {
-  (server as any).tool(name, def.description, def.inputSchema, async (args: any) => {
-    try {
-      const result = await handleToolCall(name as any, args);
-      return { content: [{ type: "text", text: result }] };
-    } catch (err: any) {
-      console.error(`Tool '${name}' error:`, err.message || err);
-      return { content: [{ type: "text", text: `Error: ${err.message || err}` }], isError: true };
-    }
-  });
-}
 
 function getLocalIps(): string[] {
   const ips: string[] = [];
@@ -47,6 +26,8 @@ function getLocalIps(): string[] {
 }
 
 async function main() {
+  const server = createMcpServer();
+
   // The transport handles ALL sessions/requests internally. We connect the
   // server to it exactly once; each HTTP request is then multiplexed to the
   // correct session by the transport, so multiple clients (and reconnects)
@@ -91,16 +72,13 @@ async function main() {
 
   console.error("");
   console.error(`  ${divider}`);
-  console.error(`  sbox-knowledge-mcp  v1.0.0`);
+  console.error(`  ${SERVER_NAME}  v${SERVER_VERSION}`);
   console.error(`  ${divider}`);
   console.error("");
   console.error(`  Listening on port ${PORT}`);
   console.error("");
   console.error("  Tools:");
-  for (const [name, def] of Object.entries(tools)) {
-    const desc = def.description.split(". ")[0] + ".";
-    console.error(`    ${name.padEnd(22)} ${desc}`);
-  }
+  console.error(printTools());
   console.error("");
 
   const missing: string[] = [];
@@ -123,6 +101,13 @@ async function main() {
   console.error(`        "url": "http://localhost:${PORT}/mcp"`);
   console.error("      }");
   console.error("    }");
+  console.error("");
+  console.error("  Codex (run):");
+  console.error(`    codex mcp add sbox-knowledge -- http://localhost:${PORT}/mcp`);
+  console.error("");
+  console.error("  Codex (~/.codex/config.toml):");
+  console.error("    [mcp_servers.sbox-knowledge]");
+  console.error(`    url = "http://localhost:${PORT}/mcp"`);
   console.error("");
   console.error(`  ${divider}`);
   console.error("");

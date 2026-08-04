@@ -60,6 +60,7 @@ export interface DocsSearchHit {
   docId: string;
   title: string;
   category: string;
+  source: string;
   path: string;
   heading: string;
   score: number;
@@ -68,11 +69,12 @@ export interface DocsSearchHit {
 
 export function searchDocs(
   query: string,
-  options?: { category?: string; limit?: number }
+  options?: { category?: string; source?: string; limit?: number }
 ): DocsSearchHit[] {
   const docs = loadDocs();
   const idx = buildLunr();
   const category = options?.category;
+  const source = options?.source;
   const limit = options?.limit ?? 10;
 
   let results: lunr.Index.Result[];
@@ -92,6 +94,7 @@ export function searchDocs(
     const doc = docs.docs.find((d) => d.id === docId);
     if (!doc) continue;
     if (category && doc.category !== category) continue;
+    if (source && doc.source !== source) continue;
 
     const section = doc.sections[sectionIdx];
     if (!section) continue;
@@ -106,6 +109,7 @@ export function searchDocs(
       docId: doc.id,
       title: doc.title,
       category: doc.category,
+      source: doc.source,
       path: doc.path,
       heading: section.heading,
       score: r.score,
@@ -120,10 +124,22 @@ export function searchDocs(
 
 export function getDoc(path: string): DocEntry | undefined {
   const docs = loadDocs();
-  return docByPath.get(path) ?? docs.docs.find((d) => d.id === path);
+  const normalized = path.replace(/\\/g, "/").replace(/^\.\//, "");
+  return (
+    docByPath.get(normalized) ??
+    docs.docs.find((d) => d.id === normalized) ??
+    docs.docs.find((d) => d.id === `${normalized}.md`) ??
+    // Fallback: match by bare path regardless of source prefix (e.g. "networking/rpc-messages")
+    docs.docs.find((d) => d.id.endsWith(`/${normalized}`) || d.id.endsWith(`/${normalized}.md`))
+  );
 }
 
 export function docsIndexInfo(): string {
   const docs = loadDocs();
-  return `${docs.docCount} docs, ${docs.sectionCount} sections`;
+  const bySource = new Map<string, number>();
+  for (const d of docs.docs) {
+    bySource.set(d.source, (bySource.get(d.source) ?? 0) + 1);
+  }
+  const parts = [...bySource.entries()].map(([s, n]) => `${s}: ${n}`);
+  return `${docs.docCount} docs, ${docs.sectionCount} sections (${parts.join(", ")})`;
 }

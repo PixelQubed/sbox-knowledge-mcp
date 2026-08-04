@@ -154,15 +154,22 @@ export interface DocEntry {
   id: string;            // path without .md, e.g. "networking/rpc-messages"
   title: string;         // from frontmatter or first heading
   category: string;      // top-level directory, e.g. "networking"
+  source: string;        // source repo name, e.g. "sbox-docs" or "shaders"
   path: string;          // relative path incl. .md
   icon?: string;
   sections: DocSection[];
 }
 
+export interface DocSource {
+  name: string;          // stable name, used as filter, e.g. "sbox-docs"
+  url: string;           // clone URL
+  subdir?: string;       // subdir within repo containing the .md files (default repo root)
+}
+
 export interface DocsIndex {
   version: string;
   builtAt: string;
-  source: string;
+  sources: DocSource[];
   docs: DocEntry[];
   docCount: number;
   sectionCount: number;

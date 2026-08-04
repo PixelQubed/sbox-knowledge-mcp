@@ -107,25 +107,40 @@ async function main() {
     console.log("[2/4] Skipping repo setup.\n");
   }
 
-  // Step 3: Clone sbox-docs and build the docs index
+  // Step 3: Clone doc sources and build the docs index
   if (!skipDocs) {
-    console.log("[3/4] Setting up sbox-docs...");
-    const docsDir = resolve(rootDir, "docs", "sbox-docs");
+    console.log("[3/4] Setting up doc sources...");
+    const sourcesFile = resolve(rootDir, "docs", "sources.txt");
     mkdirSync(resolve(rootDir, "docs"), { recursive: true });
 
-    if (!existsSync(docsDir)) {
-      console.log("  git clone https://github.com/Facepunch/sbox-docs");
-      try {
-        execSync(`git clone --depth 1 https://github.com/Facepunch/sbox-docs "${docsDir}"`, {
-          cwd: rootDir,
-          stdio: "pipe",
-          timeout: 120000,
-        });
-      } catch (e: any) {
-        console.error(`  Failed to clone sbox-docs: ${e.stderr?.toString().trim() || e.message}`);
+    if (existsSync(sourcesFile)) {
+      const sources = readFileSync(sourcesFile, "utf-8")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#"))
+        .map((l) => {
+          const [name, url, subdir] = l.split("|").map((s) => s.trim());
+          return { name, url, subdir };
+        })
+        .filter((s) => s.name && s.url);
+
+      for (const source of sources) {
+        const dir = resolve(rootDir, "docs", source.name);
+        if (!existsSync(dir)) {
+          console.log(`  git clone ${source.url} → docs/${source.name}`);
+          try {
+            execSync(`git clone --depth 1 "${source.url}" "${dir}"`, {
+              cwd: rootDir,
+              stdio: "pipe",
+              timeout: 120000,
+            });
+          } catch (e: any) {
+            console.error(`  Failed to clone ${source.name}: ${e.stderr?.toString().trim() || e.message}`);
+          }
+        } else {
+          console.log(`  ${source.name} already cloned`);
+        }
       }
-    } else {
-      console.log("  sbox-docs already cloned");
     }
 
     try {

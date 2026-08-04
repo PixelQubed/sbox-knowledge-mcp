@@ -1,34 +1,139 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "fs";
 import { resolve, join, dirname } from "path";
 import { fileURLToPath } from "url";
-import type { DocEntry, DocSection, DocsIndex } from "../index/schema.js";
+import { parse } from "node-html-parser";
+import type { DocEntry, DocSection, DocSource, DocsIndex } from "../index/schema.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..", "..");
-const docsRoot = resolve(rootDir, "docs", "sbox-docs", "docs");
+const sourcesPath = resolve(rootDir, "docs", "sources.txt");
+const docsDir = resolve(rootDir, "docs");
 const outputPath = resolve(rootDir, "index", "docs.json");
 
-function parseFrontmatter(content: string): {
-  frontmatter: Record<string, string>;
+interface ParsedDoc {
+  title: string;
+  icon?: string;
+  category?: string;
+  sections: DocSection[];
+}
+
+interface Frontmatter {
+  title?: string;
+  icon?: string;
+  category?: string;
   body: string;
-} {
-  const frontmatter: Record<string, string> = {};
+}
+
+function parseFrontmatter(content: string): Frontmatter {
+  const fm: Record<string, string> = {};
   let body = content;
 
   const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
   if (m) {
-    const fm = m[1];
-    for (const line of fm.split("\n")) {
+    const lines = m[1];
+    for (const line of lines.split("\n")) {
       const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-      if (kv) frontmatter[kv[1].trim()] = kv[2].trim().replace(/^["']|["']$/g, "");
+      if (kv) fm[kv[1].trim()] = kv[2].trim().replace(/^["']|["']$/g, "");
     }
     body = content.slice(m[0].length);
   }
-  return { frontmatter, body };
+  return { title: fm.title, icon: fm.icon, category: fm.category, body };
+}
+
+/** Convert an HTML doc into markdown-ish sections, preserving code blocks. */
+function parseHtml(html: string): ParsedDoc {
+  const root = parse(html);
+
+  // Custom <article-header name="..." icon="..." category="..."> provides metadata
+  let title = "";
+  let icon = "";
+  let category = "";
+
+  const header = root.querySelector("article-header");
+  if (header) {
+    title = header.getAttribute("name") ?? "";
+    icon = header.getAttribute("icon") ?? "";
+    category = header.getAttribute("category") ?? "";
+  }
+  if (!title) {
+    const t = root.querySelector("title");
+    title = t?.text?.trim() ?? "";
+  }
+
+  // Walk the article body; capture headings + code blocks + text
+  const article = root.querySelector(".Article") ?? root;
+  const sections: DocSection[] = [];
+  let currentHeading = title || "Introduction";
+  let currentLines: string[] = [];
+
+  const flush = () => {
+    const content = currentLines.join("\n").trim();
+    if (content) sections.push({ heading: currentHeading, content });
+    currentLines = [];
+  };
+
+  const walk = (node: any) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      // text node
+      const text = (node.text ?? "").trim();
+      if (text) currentLines.push(text);
+      return;
+    }
+    const tag = (node.tagName ?? "").toLowerCase();
+    if (tag === "script" || tag === "style" || tag === "nav" || tag === "header" || tag === "footer") return;
+
+    if (/^h[1-4]$/.test(tag)) {
+      const text = node.text?.trim();
+      if (text) {
+        flush();
+        currentHeading = text;
+      }
+      return;
+    }
+
+    if (tag === "pre") {
+      const code = node.text?.trim();
+      if (code) currentLines.push("```\n" + code + "\n```");
+      return;
+    }
+
+    if (tag === "br") {
+      currentLines.push("");
+      return;
+    }
+
+    // For block-level containers, add spacing
+    if (["p", "li", "div", "ul", "ol", "tr", "table", "hr", "info", "article-ref"].includes(tag)) {
+      if (tag === "hr") {
+        flush();
+        return;
+      }
+      const text = (node.text ?? "").trim();
+      if (text) currentLines.push(text);
+      currentLines.push("");
+      return;
+    }
+
+    // Recurse into children
+    if (node.childNodes && node.childNodes.length) {
+      for (const child of node.childNodes) walk(child);
+    } else if (node.text?.trim()) {
+      currentLines.push(node.text.trim());
+    }
+  };
+
+  for (const child of article.childNodes ?? []) walk(child);
+  flush();
+
+  if (sections.length === 0) {
+    sections.push({ heading: title || "Documentation", content: article.text?.trim() ?? "" });
+  }
+
+  return { title, icon, category, sections };
 }
 
 function splitSections(title: string, body: string): DocSection[] {
-  // Split on headings (## or ###), keep the intro (before first heading) as its own section
   const lines = body.split("\n");
   const sections: DocSection[] = [];
   let currentHeading = title;
@@ -65,51 +170,97 @@ function walk(dir: string): string[] {
     const full = join(dir, entry);
     if (statSync(full).isDirectory()) {
       out.push(...walk(full));
-    } else if (entry.endsWith(".md")) {
+    } else if (entry.endsWith(".md") || entry.endsWith(".html") || entry.endsWith(".htm")) {
       out.push(full);
     }
   }
   return out;
 }
 
-function main() {
-  if (!existsSync(docsRoot)) {
-    console.error(
-      `sbox-docs not found at ${docsRoot}. Clone it first:\n  git clone --depth 1 https://github.com/Facepunch/sbox-docs docs/sbox-docs`
-    );
+function readSources(): DocSource[] {
+  if (!existsSync(sourcesPath)) {
+    console.error(`Doc sources config not found: ${sourcesPath}`);
     process.exit(1);
   }
+  const sources: DocSource[] = [];
+  for (const raw of readFileSync(sourcesPath, "utf-8").split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const [name, url, subdir] = line.split("|").map((s) => s.trim());
+    if (name && url) {
+      sources.push({ name, url, subdir: subdir || undefined });
+    }
+  }
+  if (sources.length === 0) {
+    console.error(`No doc sources configured in ${sourcesPath}`);
+    process.exit(1);
+  }
+  return sources;
+}
 
-  const mdFiles = walk(docsRoot).filter((f) => !f.includes("node_modules"));
+function main() {
+  const sources = readSources();
   const docs: DocEntry[] = [];
   let sectionCount = 0;
 
-  for (const file of mdFiles) {
-    const rel = file.replace(docsRoot + "\\", "").replace(docsRoot + "/", "");
-    const id = rel.replace(/\.md$/, "").replace(/\\/g, "/");
-    const category = id.split("/")[0] ?? "";
+  for (const source of sources) {
+    const repoDir = resolve(docsDir, source.name);
+    const root = source.subdir ? resolve(repoDir, source.subdir) : repoDir;
 
-    const raw = readFileSync(file, "utf-8");
-    const { frontmatter, body } = parseFrontmatter(raw);
-
-    // Title: frontmatter title > first H1 > filename
-    let title = frontmatter.title ?? "";
-    if (!title) {
-      const h1 = body.match(/^#\s+(.+)$/m);
-      title = h1 ? h1[1].trim() : id.split("/").pop() ?? id;
+    if (!existsSync(root)) {
+      console.error(
+        `[${source.name}] not found at ${root}. Clone it first:\n` +
+          `  git clone --depth 1 ${source.url} docs/${source.name}`
+      );
+      process.exit(1);
     }
 
-    const sections = splitSections(title, body);
-    sectionCount += sections.length;
+    const files = walk(root).filter((f) => !f.includes("node_modules"));
+    console.log(`[${source.name}] indexing ${files.length} files from ${root}`);
 
-    docs.push({
-      id,
-      title,
-      category,
-      path: rel.replace(/\\/g, "/"),
-      icon: frontmatter.icon,
-      sections,
-    });
+    for (const file of files) {
+      const isHtml = /\.html?$/.test(file);
+      const rel = file.replace(root + "\\", "").replace(root + "/", "");
+      const id = `${source.name}/${rel.replace(/\.(md|html?)$/, "").replace(/\\/g, "/")}`;
+      const dirCategory = rel.replace(/\\/g, "/").split("/")[0] ?? "";
+
+      const raw = readFileSync(file, "utf-8");
+
+      let title: string;
+      let icon: string | undefined;
+      let category: string;
+      let sections: DocSection[];
+
+      if (isHtml) {
+        const parsed = parseHtml(raw);
+        title = parsed.title;
+        icon = parsed.icon;
+        category = parsed.category || dirCategory;
+        sections = parsed.sections;
+      } else {
+        const fm = parseFrontmatter(raw);
+        title = fm.title ?? "";
+        if (!title) {
+          const h1 = fm.body.match(/^#\s+(.+)$/m);
+          title = h1 ? h1[1].trim() : id.split("/").pop() ?? id;
+        }
+        icon = fm.icon;
+        category = dirCategory;
+        sections = splitSections(title, fm.body);
+      }
+
+      sectionCount += sections.length;
+
+      docs.push({
+        id,
+        title,
+        category,
+        source: source.name,
+        path: `${source.name}/${rel.replace(/\\/g, "/")}`,
+        icon,
+        sections,
+      });
+    }
   }
 
   docs.sort((a, b) => a.id.localeCompare(b.id));
@@ -117,7 +268,7 @@ function main() {
   const index: DocsIndex = {
     version: "1.0.0",
     builtAt: new Date().toISOString(),
-    source: "https://github.com/Facepunch/sbox-docs",
+    sources,
     docs,
     docCount: docs.length,
     sectionCount,
@@ -125,7 +276,7 @@ function main() {
 
   writeFileSync(outputPath, JSON.stringify(index, null, 2));
   console.log(
-    `Wrote docs index: ${docs.length} docs, ${sectionCount} sections → ${outputPath}`
+    `Wrote docs index: ${docs.length} docs, ${sectionCount} sections, ${sources.length} source(s) → ${outputPath}`
   );
 }
 

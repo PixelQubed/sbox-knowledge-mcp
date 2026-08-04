@@ -7,6 +7,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/server.js",
+    "start:stdio": "node dist/server-stdio.js",
     "dev": "tsx src/server.ts",
     "fetch-link": "tsx src/fetch-link.ts",
     "pipeline": "tsx src/run-pipeline.ts",
@@ -38,6 +39,7 @@
     "@huggingface/transformers": "^4.2.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "lunr": "^2.3.9",
+    "node-html-parser": "^9.0.1",
     "playwright": "^1.62.1",
     "zod": "^4.4.3"
   },
