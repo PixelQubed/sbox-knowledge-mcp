@@ -12,6 +12,16 @@ const hasIndex = existsSync(resolve(INDEX_DIR, "index.json")) &&
   existsSync(resolve(INDEX_DIR, "types.json"));
 const hasDocs = existsSync(resolve(INDEX_DIR, "docs.json"));
 
+// Each client session gets its own McpServer + transport. This is required
+// because a single McpServer only accepts one `initialize`; opencode and other
+// clients open fresh connections (probes, reconnects) that must each initialize.
+interface Session {
+  id: string;
+  server: ReturnType<typeof createMcpServer>;
+  transport: StreamableHTTPServerTransport;
+}
+const sessions = new Map<string, Session>();
+
 function getLocalIps(): string[] {
   const ips: string[] = [];
   const nets = networkInterfaces();
@@ -25,21 +35,55 @@ function getLocalIps(): string[] {
   return ips;
 }
 
+async function handleRequest(req: IncomingMessage, res: ServerResponse) {
+  const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+
+  // Route to the existing session if the client sent one.
+  const sessionHeader =
+    typeof req.headers["mcp-session-id"] === "string"
+      ? (req.headers["mcp-session-id"] as string)
+      : undefined;
+
+  let session = sessionHeader ? sessions.get(sessionHeader) : undefined;
+
+  // No session yet — this must be a fresh initialize (or an SSE stream open).
+  // Create a new session with its own transport + server so each client can
+  // run its own `initialize`.
+  if (!session) {
+    const id = randomUUID();
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => id,
+    });
+    const server = createMcpServer();
+    await server.connect(transport);
+    session = { id, server, transport };
+    sessions.set(id, session);
+  }
+
+  const prevOnClose = session.transport.onclose;
+  session.transport.onclose = () => {
+    sessions.delete(session!.id);
+    prevOnClose?.();
+  };
+
+  try {
+    await session.transport.handleRequest(req, res);
+  } catch (err: any) {
+    console.error(`Session ${session.id} request error: ${err.message}`);
+    if (!res.headersSent) {
+      res.writeHead(500, { "Content-Type": "text/plain" });
+      res.end(err.message);
+    } else {
+      res.destroy();
+    }
+  }
+}
+
 async function main() {
-  const server = createMcpServer();
-
-  // The transport handles ALL sessions/requests internally. We connect the
-  // server to it exactly once; each HTTP request is then multiplexed to the
-  // correct session by the transport, so multiple clients (and reconnects)
-  // can be active at the same time.
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: () => randomUUID(),
-  });
-
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";
     const url = req.url ?? "/";
-    console.error(`${method} ${url}`);
+    console.error(`${method} ${url} [session: ${req.headers["mcp-session-id"] ?? "-"}]`);
 
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -51,21 +95,10 @@ async function main() {
       return;
     }
 
-    try {
-      await transport.handleRequest(req, res);
-    } catch (err: any) {
-      console.error(`Request error (${method} ${url}): ${err.message}`);
-      if (!res.headersSent) {
-        res.writeHead(500, { "Content-Type": "text/plain" });
-        res.end(err.message);
-      } else {
-        res.destroy();
-      }
-    }
+    await handleRequest(req, res);
   });
 
   await new Promise<void>((resolve) => httpServer.listen(PORT, "0.0.0.0", resolve));
-  await server.connect(transport);
 
   const divider = "─".repeat(52);
   const ips = getLocalIps();
