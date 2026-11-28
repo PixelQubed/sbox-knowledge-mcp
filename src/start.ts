@@ -39,6 +39,29 @@ function removeEntryFromFile(
   );
 }
 
+interface GitHubTreeTarget {
+  cloneUrl: string;
+  branch: string;
+  subpath: string;
+  folderName: string;
+}
+
+function parseGitHubTreeUrl(url: string): GitHubTreeTarget | null {
+  const match = url.match(
+    /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/tree\/([^/]+)\/(.+?)\/?$/
+  );
+  if (!match) return null;
+  const [, owner, repo, branch, subpath] = match;
+  const cleanSubpath = subpath.replace(/\/+$/, "");
+  const folderName = cleanSubpath.split("/").pop() || repo;
+  return {
+    cloneUrl: `https://github.com/${owner}/${repo}`,
+    branch,
+    subpath: cleanSubpath,
+    folderName,
+  };
+}
+
 function clonePublicRepo(
   repoUrl: string,
   destPath: string,
@@ -47,13 +70,32 @@ function clonePublicRepo(
   listFileLabel: string,
   matchLine: (trimmedLine: string) => boolean
 ): void {
+  const tree = parseGitHubTreeUrl(repoUrl);
   try {
-    execSync(`git -c credential.helper= clone --depth 1 "${repoUrl}" "${destPath}"`, {
-      cwd: rootDir,
-      stdio: "pipe",
-      timeout: 120000,
-      env: gitEnv,
-    });
+    if (tree) {
+      execSync(
+        `git -c credential.helper= clone --depth 1 --filter=blob:none --sparse --branch "${tree.branch}" "${tree.cloneUrl}" "${destPath}"`,
+        {
+          cwd: rootDir,
+          stdio: "pipe",
+          timeout: 120000,
+          env: gitEnv,
+        }
+      );
+      execSync(`git -C "${destPath}" sparse-checkout set "${tree.subpath}"`, {
+        cwd: rootDir,
+        stdio: "pipe",
+        timeout: 120000,
+        env: gitEnv,
+      });
+    } else {
+      execSync(`git -c credential.helper= clone --depth 1 "${repoUrl}" "${destPath}"`, {
+        cwd: rootDir,
+        stdio: "pipe",
+        timeout: 120000,
+        env: gitEnv,
+      });
+    }
   } catch (e: any) {
     const errMsg = e.stderr?.toString().trim() || e.message || "";
     if (isInaccessibleRepoError(errMsg)) {
@@ -111,7 +153,8 @@ async function main() {
     const sboxRepos = lines.filter((l) => l.includes("sbox.game/"));
 
     for (const repoUrl of githubRepos) {
-      const repoName = repoUrl.split("/").slice(-1)[0];
+      const repoName =
+        parseGitHubTreeUrl(repoUrl)?.folderName ?? repoUrl.split("/").slice(-1)[0];
       const repoPath = resolve(reposDir, repoName);
 
       if (existsSync(repoPath)) {
@@ -233,10 +276,37 @@ async function main() {
   } else {
     console.log("[4/4] Building STDIO MCP server...\n");
     execSync("npm run build", { cwd: rootDir, stdio: "inherit" });
-    const stdioEntry = resolve(rootDir, "dist", "server-stdio.js");
-    console.log("\nSetup complete! Configure your MCP client to spawn the STDIO server on demand:");
-    console.log(`  command: node`);
-    console.log(`  args:    ["${stdioEntry.replace(/\\/g, "\\\\")}"]`);
+    const stdioEntry = resolve(rootDir, "dist", "server-stdio.js").replace(/\\/g, "/");
+    const divider = "=".repeat(64);
+    console.log(`\n${divider}`);
+    console.log("  Setup complete! Add sbox-knowledge (STDIO) to your agent:");
+    console.log("  Tip: Prefer project-scoped config so it only activates in s&box projects.");
+    console.log(divider);
+    console.log("\n1) Cursor (.cursor/mcp.json) / opencode (.opencode/config.json) /");
+    console.log("   Claude Desktop (claude_desktop_config.json) / Antigravity (mcp_config.json):\n");
+    console.log(
+      JSON.stringify(
+        {
+          mcpServers: {
+            "sbox-knowledge": {
+              command: "node",
+              args: [stdioEntry],
+            },
+          },
+        },
+        null,
+        2
+      )
+    );
+    console.log("\n2) Claude Code (CLI):");
+    console.log(`   claude mcp add sbox-knowledge -- node "${stdioEntry}"`);
+    console.log("\n3) OpenAI Codex (CLI):");
+    console.log(`   codex mcp add sbox-knowledge -- node "${stdioEntry}"`);
+    console.log("\n   Or in ~/.codex/config.toml:");
+    console.log("   [mcp_servers.sbox-knowledge]");
+    console.log('   command = "node"');
+    console.log(`   args = ["${stdioEntry}"]`);
+    console.log(`\n${divider}\n`);
   }
 }
 

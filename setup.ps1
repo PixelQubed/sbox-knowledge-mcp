@@ -143,22 +143,10 @@ try {
     }
 
     if (-not $Http) {
-        $stdioEntry = (Join-Path $RepoRoot "dist\server-stdio.js") -replace "\\", "/"
         Write-Host ""
         Write-Host "====================================================" -ForegroundColor Green
-        Write-Host "  Setup complete! Ready for on-demand STDIO MCP.    " -ForegroundColor Green
+        Write-Host "  Setup complete! Use one of the snippets above to connect your agent." -ForegroundColor Green
         Write-Host "====================================================" -ForegroundColor Green
-        Write-Host ""
-        Write-Host "Add this to your s&box project's MCP config (e.g. .opencode/config.json, .cursor/mcp.json, etc.):"
-        Write-Host ""
-        Write-Host "{"
-        Write-Host '  "mcpServers": {'
-        Write-Host '    "sbox-knowledge": {'
-        Write-Host '      "command": "node",'
-        Write-Host "      `"args`": [`"$stdioEntry`"]"
-        Write-Host '    }'
-        Write-Host '  }'
-        Write-Host "}"
         Write-Host ""
     }
 } finally {

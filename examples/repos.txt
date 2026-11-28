@@ -1,4 +1,4 @@
-https://github.com/Facepunch/sandbox
+https://github.com/Facepunch/sbox-public/tree/master/game/addons/sandbox
 https://github.com/Facepunch/sbox-scenestaging
 https://github.com/Facepunch/sbox-bombroyale
 https://github.com/Facepunch/sbox-battlebugs

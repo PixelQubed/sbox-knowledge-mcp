@@ -25,7 +25,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/PaperJetStudio/sbox-knowledge-mcp.git"
+    "url": "git+https://github.com/bluedockdev/sbox-knowledge-mcp.git"
   },
   "keywords": [
     "sbox",
@@ -36,9 +36,9 @@
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/PaperJetStudio/sbox-knowledge-mcp/issues"
+    "url": "https://github.com/bluedockdev/sbox-knowledge-mcp/issues"
   },
-  "homepage": "https://github.com/PaperJetStudio/sbox-knowledge-mcp#readme",
+  "homepage": "https://github.com/bluedockdev/sbox-knowledge-mcp#readme",
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
     "@modelcontextprotocol/sdk": "^1.30.0",

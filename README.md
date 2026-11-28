@@ -35,7 +35,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 2. **Installs Node packages & Playwright Chromium** (used to scrape `sbox.game` links/source pages).
 3. **Checks for API updates & builds the indexes:**
    - Checks `sbox.game/api/schema` for a new `api.json`. If a new version is found (or no local index exists yet), downloads and indexes it; if your local index is already up to date, it skips rebuilding.
-   - Clones example repos and `sbox-docs`, then builds the documentation search index.
+   - Clones example repos and `sbox-docs`, then builds the documentation search index. GitHub `/tree/<branch>/<subpath>` URLs (such as `sbox-public/tree/master/game/addons/sandbox`) use sparse-checkout to download only the target folder, and private or deleted repos are automatically skipped and removed without prompting for GitHub sign-in.
 4. **Compiles the STDIO server** (`dist/server-stdio.js`) and **prints a ready-to-paste MCP config** with your exact file path.
 
 > **Tip:** If you run `npm run build` or `npm run setup` on Windows and dependencies or tools are missing, it will automatically launch `setup.ps1` for you.
@@ -80,6 +80,12 @@ Add this to your client's MCP configuration file:
     }
   }
 }
+```
+
+### Claude Code
+
+```bash
+claude mcp add sbox-knowledge -- node "<path-to-repo>/dist/server-stdio.js"
 ```
 
 ### OpenAI Codex
@@ -147,6 +153,61 @@ Whenever Facepunch releases a new s&box update, just re-run `.\setup.bat` (or `n
 
 ---
 
+## How Search & Re-Ranking Works
+
+When an agent searches the s&box API (`search_api`), it finds the best matches in two quick steps — **no external API keys required**:
+
+1. **Keyword match first:** Quickly finds API classes, methods, and properties that match the words (or partial words) in your query.
+2. **Smart re-ranking by meaning:** A small local AI model (~80 MB, downloaded once automatically on first search) looks at the top 50 matches and moves the ones that best match *what you actually meant* to the top. That way, plain-English questions like *"how do I spawn an entity"* still find the right APIs even if you don't know the exact class name. If you're offline or the model isn't available, it simply skips step 2 and returns the keyword results.
+
+Searching documentation (`search_docs`) uses fast keyword search across all indexed doc pages.
+
+---
+
+## Example in Action
+
+**Prompt:**
+> *"In the s&box engine, how would I create a new networked game object via code?"*
+
+<details open>
+<summary><strong>How the agent uses <code>sbox-knowledge</code> to answer (thinking &amp; tool calls)</strong></summary>
+
+1. **Search the docs for the concept:**
+   Calls `search_docs({ query: "NetworkSpawn create networked game object", limit: 5 })`
+   → Finds `sbox-docs/networking/networked-objects.md` (*Instantiating a Networked Object*, *Refreshing a Networked Object*, *Network Mode*, *Interpolation*).
+2. **Verify the exact API symbol:**
+   Calls `search_api({ query: "NetworkSpawn", kind: "method" })`
+   → Confirms `Sandbox.GameObject.NetworkSpawn` exists on `GameObject`.
+3. **Read the full documentation page for edge cases &amp; gotchas:**
+   Calls `get_doc({ path: "sbox-docs/networking/networked-objects.md" })`
+   → Learns that components/children must be added *before* `NetworkSpawn()` (or synced later via `Network.Refresh()`), and that `NetworkSpawn(connection)` sets ownership.
+
+</details>
+
+**Agent Output:**
+
+In s&box, create a `GameObject` (or clone a prefab), attach its components/children first, and then call `NetworkSpawn()`:
+
+```csharp
+// 1. Create the GameObject (or clone a prefab)
+var go = Scene.CreateObject();
+go.Name = "MyNetworkedObject";
+go.WorldPosition = new Vector3( 0, 0, 64 );
+
+// 2. Add any components / children BEFORE calling NetworkSpawn()
+go.Components.Create<ModelRenderer>();
+go.Components.Create<MyNetworkedComponent>();
+
+// 3. Network-spawn it (sends it to all connected clients)
+//    Optionally pass a Connection to assign an owner: go.NetworkSpawn( connection );
+go.NetworkSpawn();
+```
+
+- **Add components & children first:** Only components/hierarchy present when `NetworkSpawn()` runs are sent to clients.
+- **Later changes:** Call `go.Network.Refresh()` if you add/enable/disable components or change children afterwards.
+
+---
+
 ## Custom Doc Sources
 
 `sbox-docs` and any extra doc repos are listed in `docs/sources.txt`:
@@ -154,7 +215,7 @@ Whenever Facepunch releases a new s&box update, just re-run `.\setup.bat` (or `n
 ```
 # name|clone-url|subdir
 sbox-docs|https://github.com/Facepunch/sbox-docs|docs
-shaders|https://github.com/wheatleymf/shaders|
+shaders|https://github.com/wheatleymf/shaders|categories
 ```
 
 Both markdown (`.md`) and HTML (`.html`) docs are supported. Rebuild the docs index after editing:
@@ -211,3 +272,10 @@ docs/
 examples/                Curated example files
 index/                   Generated index files (gitignored)
 ```
+
+---
+
+## Credits & License
+
+- Built on s&box engine resources by **Facepunch** (`sbox-docs`, `sbox-public`, and `Facepunch.AssemblySchema`) and shader documentation by **wheatleymf** (`wheatleymf/shaders`).
+- Licensed under the **ISC** license.
