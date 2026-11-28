@@ -1,14 +1,17 @@
 import lunr from "lunr";
 import { existsSync, readFileSync } from "fs";
-import { resolve } from "path";
+import { resolve, dirname } from "path";
+import { fileURLToPath } from "url";
 import type { DocsIndex, DocEntry } from "./schema.js";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let cachedDocs: DocsIndex | null = null;
 let lunrIdx: lunr.Index | null = null;
 let docByPath = new Map<string, DocEntry>();
 
 function docsPath(): string {
-  return resolve(process.cwd(), "index", "docs.json");
+  return resolve(__dirname, "../../index", "docs.json");
 }
 
 function loadDocs(): DocsIndex {

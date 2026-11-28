@@ -8,11 +8,72 @@ const rootDir = resolve(__dirname, "..");
 const indexDir = resolve(rootDir, "index");
 const reposFile = resolve(rootDir, "examples", "repos.txt");
 
+const gitEnv = {
+  ...process.env,
+  GIT_TERMINAL_PROMPT: "0",
+  GCM_INTERACTIVE: "never",
+};
+
+function isInaccessibleRepoError(msg: string): boolean {
+  return /repository not found|authentication failed|could not read username|terminal prompts disabled|returned error: (401|403|404)|fatal: repository .* not found/i.test(
+    msg
+  );
+}
+
+function removeEntryFromFile(
+  filePath: string,
+  matchLine: (trimmedLine: string) => boolean
+): void {
+  const raw = readFileSync(filePath, "utf-8");
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  const trailingNewline = raw.endsWith("\n");
+  const filtered = raw
+    .split(/\r?\n/)
+    .filter((line, idx, arr) => {
+      if (idx === arr.length - 1 && line === "" && trailingNewline) return false;
+      return !matchLine(line.trim());
+    });
+  writeFileSync(
+    filePath,
+    filtered.join(eol) + (trailingNewline && filtered.length > 0 ? eol : "")
+  );
+}
+
+function clonePublicRepo(
+  repoUrl: string,
+  destPath: string,
+  label: string,
+  listFile: string,
+  listFileLabel: string,
+  matchLine: (trimmedLine: string) => boolean
+): void {
+  try {
+    execSync(`git -c credential.helper= clone --depth 1 "${repoUrl}" "${destPath}"`, {
+      cwd: rootDir,
+      stdio: "pipe",
+      timeout: 120000,
+      env: gitEnv,
+    });
+  } catch (e: any) {
+    const errMsg = e.stderr?.toString().trim() || e.message || "";
+    if (isInaccessibleRepoError(errMsg)) {
+      removeEntryFromFile(listFile, matchLine);
+      console.warn(
+        `  [removed] ${label} (private, deleted, or renamed — removed from ${listFileLabel})`
+      );
+    } else {
+      console.error(`  Failed to clone ${label}: ${errMsg}`);
+    }
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const skipIndex = args.includes("--skip-index");
   const skipRepos = args.includes("--skip-repos");
   const skipDocs = args.includes("--skip-docs");
+  const startHttp = args.includes("--http");
+  const forceIndex = args.includes("--force");
 
   console.log("=== sbox-knowledge-mcp ===\n");
 
@@ -20,7 +81,10 @@ async function main() {
   if (!skipIndex) {
     console.log("[1/4] Building API index...");
     try {
-      execSync("npx tsx src/run-pipeline.ts", {
+      const pipelineCmd = forceIndex
+        ? "npx tsx src/run-pipeline.ts --force"
+        : "npx tsx src/run-pipeline.ts";
+      execSync(pipelineCmd, {
         cwd: rootDir,
         stdio: "inherit",
         timeout: 300000,
@@ -56,15 +120,14 @@ async function main() {
       }
 
       console.log(`  git clone ${repoUrl} -> repos/${repoName}`);
-      try {
-        execSync(`git clone --depth 1 "${repoUrl}" "${repoPath}"`, {
-          cwd: rootDir,
-          stdio: "pipe",
-          timeout: 120000,
-        });
-      } catch (e: any) {
-        console.error(`  Failed to clone ${repoName}: ${e.stderr?.toString().trim()}`);
-      }
+      clonePublicRepo(
+        repoUrl,
+        repoPath,
+        repoName,
+        reposFile,
+        "examples/repos.txt",
+        (l) => l === repoUrl
+      );
     }
 
     for (const url of sboxRepos) {
@@ -128,15 +191,14 @@ async function main() {
         const dir = resolve(rootDir, "docs", source.name);
         if (!existsSync(dir)) {
           console.log(`  git clone ${source.url} → docs/${source.name}`);
-          try {
-            execSync(`git clone --depth 1 "${source.url}" "${dir}"`, {
-              cwd: rootDir,
-              stdio: "pipe",
-              timeout: 120000,
-            });
-          } catch (e: any) {
-            console.error(`  Failed to clone ${source.name}: ${e.stderr?.toString().trim() || e.message}`);
-          }
+          clonePublicRepo(
+            source.url,
+            dir,
+            source.name,
+            sourcesFile,
+            "docs/sources.txt",
+            (l) => l.split("|")[1]?.trim() === source.url
+          );
         } else {
           console.log(`  ${source.name} already cloned`);
         }
@@ -157,16 +219,25 @@ async function main() {
     console.log("[3/4] Skipping docs setup (--skip-docs).\n");
   }
 
-  // Step 4: Start the MCP server
-  console.log("[4/4] Starting MCP server...\n");
-  const server = spawn("node", ["dist/server.js"], {
-    cwd: rootDir,
-    stdio: "inherit",
-  });
+  // Step 4: Build or start the MCP server
+  if (startHttp) {
+    console.log("[4/4] Starting HTTP MCP server...\n");
+    const server = spawn("node", ["dist/server.js"], {
+      cwd: rootDir,
+      stdio: "inherit",
+    });
 
-  process.on("SIGINT", () => server.kill());
-  process.on("SIGTERM", () => server.kill());
-  await new Promise(() => {}); // wait forever
+    process.on("SIGINT", () => server.kill());
+    process.on("SIGTERM", () => server.kill());
+    await new Promise(() => {}); // wait forever
+  } else {
+    console.log("[4/4] Building STDIO MCP server...\n");
+    execSync("npm run build", { cwd: rootDir, stdio: "inherit" });
+    const stdioEntry = resolve(rootDir, "dist", "server-stdio.js");
+    console.log("\nSetup complete! Configure your MCP client to spawn the STDIO server on demand:");
+    console.log(`  command: node`);
+    console.log(`  args:    ["${stdioEntry.replace(/\\/g, "\\\\")}"]`);
+  }
 }
 
 main().catch((err) => {

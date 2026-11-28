@@ -1,8 +1,10 @@
 import { readFileSync, existsSync } from "fs";
-import { resolve } from "path";
+import { resolve, dirname } from "path";
+import { fileURLToPath } from "url";
 import type { ApiIndex, ApiType, TypeIndexEntry } from "./schema.js";
 
-const INDEX_DIR = resolve(process.cwd(), "index");
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const INDEX_DIR = resolve(__dirname, "../../index");
 
 let cachedIndex: ApiIndex | null = null;
 let cachedTypes: ApiType[] | null = null;

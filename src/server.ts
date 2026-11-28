@@ -1,13 +1,16 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { existsSync } from "fs";
-import { resolve } from "path";
+import { resolve, dirname } from "path";
+import { fileURLToPath } from "url";
 import { randomUUID } from "crypto";
 import { networkInterfaces } from "os";
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { createMcpServer, printTools, SERVER_NAME, SERVER_VERSION } from "./server-factory.js";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = resolve(__dirname, "..");
 const PORT = parseInt(process.env.PORT || "3099");
-const INDEX_DIR = resolve(process.cwd(), "index");
+const INDEX_DIR = resolve(ROOT_DIR, "index");
 const hasIndex = existsSync(resolve(INDEX_DIR, "index.json")) &&
   existsSync(resolve(INDEX_DIR, "types.json"));
 const hasDocs = existsSync(resolve(INDEX_DIR, "docs.json"));

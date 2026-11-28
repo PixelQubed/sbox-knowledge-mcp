@@ -6,4 +6,4 @@
 # Example:
 # shaders|https://github.com/you/shaders-docs|docs
 sbox-docs|https://github.com/Facepunch/sbox-docs|docs
-shaders|https://github.com/wheatleymf/shaders|shaders
+shaders|https://github.com/wheatleymf/shaders|categories

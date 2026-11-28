@@ -1,95 +1,153 @@
 # sbox-knowledge-mcp
 
-MCP server that serves s&box engine knowledge to AI agents. It indexes the full s&box API schema (types, methods, properties, attributes, docs), the Facepunch sbox-docs markdown documentation, and example repos — then serves them over MCP.
+An MCP server that gives your AI coding agent instant, accurate knowledge of the **s&box** engine. It indexes the full s&box C# API schema (types, methods, properties, attributes, XML docs), Facepunch's `sbox-docs` documentation, and example projects — and serves them on demand over **STDIO**.
 
-## Quick Start
+---
 
-```bash
-# Install dependencies
-npm install
-npx playwright install chromium   # for scraping sbox.game source pages
+## Platform Support
 
-# One-shot setup: build API index + docs index + clone example repos, then start server
-npm run setup
+| Platform | Status | Notes |
+|----------|--------|-------|
+| **Windows** | **Fully functional** | One-command auto-install & setup (`setup.bat` / `setup.ps1`) installs missing tools, builds indexes, and compiles the server automatically. |
+| **Linux** | **In the works** | A dedicated one-command Linux setup script is coming soon. In the meantime, [Manual Setup](#manual-setup-linux--advanced) works if you already have Node.js, Git, and the .NET 10 SDK installed. |
 
-# Or set up once, then start the server on demand
-npm run setup -- --skip-index --skip-repos --skip-docs
-npm start                          # HTTP server on port 3099
+---
+
+## Step 1: One-Command Setup (Windows)
+
+Clone or download this repository, open a terminal in the repo folder, and run **one command** (or just double-click `setup.bat`):
+
+```powershell
+.\setup.bat
 ```
 
-## Transports
+Or run the PowerShell script directly:
 
-**HTTP (Streamable)** — default. Supports multiple concurrent clients and reconnects.
-
-```
-http://localhost:3099/mcp
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-**STDIO** — alternative transport:
+### What the setup script does for you
+1. **Installs missing prerequisites automatically via `winget`:**
+   - Node.js (LTS)
+   - Git
+   - .NET 10 SDK (used by the API schema pipeline)
+2. **Installs Node packages & Playwright Chromium** (used to scrape `sbox.game` links/source pages).
+3. **Checks for API updates & builds the indexes:**
+   - Checks `sbox.game/api/schema` for a new `api.json`. If a new version is found (or no local index exists yet), downloads and indexes it; if your local index is already up to date, it skips rebuilding.
+   - Clones example repos and `sbox-docs`, then builds the documentation search index.
+4. **Compiles the STDIO server** (`dist/server-stdio.js`) and **prints a ready-to-paste MCP config** with your exact file path.
 
-```bash
-npm run start:stdio
-```
+> **Tip:** If you run `npm run build` or `npm run setup` on Windows and dependencies or tools are missing, it will automatically launch `setup.ps1` for you.
 
-## Client Setup
+<details>
+<summary>Optional setup flags</summary>
 
-### opencode
+Pass any of these flags to `.\setup.bat` or `.\setup.ps1`:
 
-`.opencode/config.json`:
+- `-SkipIndex` — skip checking/rebuilding the API index
+- `-SkipRepos` — skip cloning/scraping example repos
+- `-SkipDocs` — skip cloning/rebuilding doc sources
+- `-SkipPlaywright` — skip installing Playwright Chromium
+- `-Http` — start the alternative HTTP server on port `3099` instead of exiting after building STDIO
+
+</details>
+
+---
+
+## Step 2: Connect to Your Agent / Harness (STDIO)
+
+By default, `sbox-knowledge-mcp` uses **STDIO** transport. That means:
+- **No background server to manage** — your AI client starts the server automatically when an agent session begins and shuts it down when the session ends.
+- **Activates only where you need it** — add the config to your **s&box project's workspace config** (recommended) instead of your global config, so the server never starts when you are working on non-s&box projects.
+
+Replace `<path-to-repo>` below with the folder where you cloned this repo (for example, `C:/git/sbox-knowledge-mcp/dist/server-stdio.js` — `setup.bat` prints the exact path for you at the end).
+
+### Antigravity / Cursor / Claude Desktop / opencode
+
+Add this to your client's MCP configuration file:
+- **Cursor (project-scoped, recommended):** `.cursor/mcp.json` in your s&box project
+- **opencode (project-scoped, recommended):** `.opencode/config.json` in your s&box project
+- **Antigravity:** your MCP config (`mcp_config.json` via MCP Servers UI)
+- **Claude Desktop:** `claude_desktop_config.json`
 
 ```json
 {
   "mcpServers": {
-    "sbox-knowledge": { "url": "http://localhost:3099/mcp" }
+    "sbox-knowledge": {
+      "command": "node",
+      "args": ["<path-to-repo>/dist/server-stdio.js"]
+    }
   }
 }
 ```
 
 ### OpenAI Codex
 
-Codex supports both STDIO and Streamable HTTP, and reads the server's `instructions` field (configured in `src/server-factory.ts`).
+Codex supports STDIO out of the box and reads the server's `instructions` field (configured in `src/server-factory.ts`).
+
+**Option A — CLI:**
 
 ```bash
-# Streamable HTTP
-codex mcp add sbox-knowledge -- http://localhost:3099/mcp
-
-# or STDIO
 codex mcp add sbox-knowledge -- node <path-to-repo>/dist/server-stdio.js
 ```
 
-`~/.codex/config.toml` equivalent:
+**Option B — `~/.codex/config.toml`:**
 
 ```toml
 [mcp_servers.sbox-knowledge]
-url = "http://localhost:3099/mcp"
+command = "node"
+args = ["<path-to-repo>/dist/server-stdio.js"]
 ```
 
-### Claude Desktop
+### Alternative: Streamable HTTP Mode
 
-`claude_desktop_config.json`:
+If you prefer running a single shared server on port `3099` instead of letting each client spawn STDIO on demand:
+
+```bash
+npm run start:http
+# or run full setup + start HTTP server:
+.\setup.bat -Http
+```
+
+Then point your client at `http://localhost:3099/mcp`:
 
 ```json
 {
   "mcpServers": {
-    "sbox-knowledge": { "url": "http://localhost:3099/mcp" }
+    "sbox-knowledge": {
+      "url": "http://localhost:3099/mcp"
+    }
   }
 }
 ```
 
-## Tools
+---
+
+## Updating the Knowledge Base
+
+Whenever Facepunch releases a new s&box update, just re-run `.\setup.bat` (or `npm run setup`):
+- **API schema:** Automatically checks `sbox.game/api/schema` against `index/.api-meta.json`. If nothing changed, it skips the download and rebuild; if a new version is available, it downloads and re-indexes it. Pass `--force` (`npm run setup -- --force` or `npm run pipeline -- --force`) to force a rebuild.
+- **Docs:** Run `npm run build-docs` after pulling or editing doc sources.
+
+---
+
+## Available Tools
 
 | Tool | Description |
 |------|-------------|
-| `search_api` | Two-pass search (lunr keyword → optional semantic re-rank) across API types/methods/properties |
-| `get_type` | Complete type info: base type, members, attributes, docs |
+| `search_api` | Two-pass search (lunr keyword → optional semantic re-rank) across API types, methods, and properties |
+| `get_type` | Complete type info: base type, members, attributes, and docs |
 | `find_usages` | Everywhere a type is referenced in the API |
 | `find_by_attribute` | Members with a specific attribute (e.g. `[Rpc]`, `[ConVar]`) |
-| `search_docs` | Full-text search over the sbox-docs markdown, filterable by `source`/`category` |
+| `search_docs` | Full-text search over `sbox-docs` markdown, filterable by `source`/`category` |
 | `get_doc` | Full content of a docs page by path |
 | `get_examples` | Curated examples, or `topic: "repos"` to list example repos |
-| `get_sbox_source` | Scrape source from a sbox.game platform repo (Playwright) |
+| `get_sbox_source` | Scrape source from a `sbox.game` platform repo (Playwright) |
 
-## Doc Sources
+---
+
+## Custom Doc Sources
 
 `sbox-docs` and any extra doc repos are listed in `docs/sources.txt`:
 
@@ -99,40 +157,57 @@ sbox-docs|https://github.com/Facepunch/sbox-docs|docs
 shaders|https://github.com/wheatleymf/shaders|
 ```
 
-Both markdown (`.md`) and HTML (`.html`) docs are supported. Rebuild after editing:
+Both markdown (`.md`) and HTML (`.html`) docs are supported. Rebuild the docs index after editing:
 
 ```bash
 npm run build-docs
 ```
 
+---
+
+## Manual Setup (Linux / Advanced)
+
+> Dedicated one-command Linux auto-install is **in the works**. Until then, make sure **Node.js (LTS)**, **Git**, and the **.NET 10 SDK** are installed first.
+
+```bash
+# 1. Install dependencies and headless browser
+npm install
+npx playwright install chromium
+
+# 2. Build API index, clone repos/docs, build docs index, and compile STDIO server
+npm run setup
+
+# Or skip setup steps you have already completed and just compile
+npm run setup -- --skip-index --skip-repos --skip-docs
+```
+
+Useful npm scripts:
+- `npm start` / `npm run start:stdio` — run the STDIO server (`dist/server-stdio.js`)
+- `npm run start:http` — run the Streamable HTTP server (`dist/server.js`)
+- `npm run build` — compile TypeScript to `dist/`
+- `npm run pipeline` — check for a new `api.json` and rebuild the API index if updated
+- `npm run build-docs` — rebuild `index/docs.json`
+
+---
+
 ## Project Structure
 
 ```
+setup.bat / setup.ps1    Windows one-command auto-install & setup
+scripts/
+  run-with-fallback.mjs  Auto-launches setup.ps1 on Windows if build/setup fails
 src/
+  server-stdio.ts        STDIO transport (default)
   server.ts              HTTP server (Streamable HTTP transport)
-  server-stdio.ts        STDIO transport
-  server-factory.ts      Shared McpServer setup + Codex instructions
-  tools/tools.ts         Tool implementations
-  index/
-    schema.ts            TypeScript types
-    loader.ts            API index loading
-    search.ts            lunr + semantic search for API
-    docs-search.ts       lunr search for docs
-  docs/
-    sources.txt          Doc repo config
+  server-factory.ts      Shared McpServer setup + agent instructions
+  start.ts               Setup orchestrator (API index, repos, docs, build)
+  run-pipeline.ts        Checks sbox.game for API updates and runs .NET indexer
+  tools/tools.ts         MCP tool implementations
+  index/                 Schema, loaders, and lunr + semantic search
 pipeline/
-  SboxKnowledgePipeline/   .NET index builder (Facepunch.AssemblySchema)
-index/                     Generated index files (gitignored)
-examples/                  Curated example files
+  SboxKnowledgePipeline/ .NET 10 index builder (Facepunch.AssemblySchema)
+docs/
+  sources.txt            Doc repo config
+examples/                Curated example files
+index/                   Generated index files (gitignored)
 ```
-
-## Building the Index
-
-`npm run setup` runs four steps:
-
-1. **API index** — downloads the latest `api.json` from sbox.game, deserializes with Facepunch.AssemblySchema, outputs `index/index.json` (search index) + `index/types.json` (full types)
-2. **Example repos** — clones GitHub repos and scrapes sbox.game file trees from `examples/repos.txt`
-3. **Doc sources** — clones repos in `docs/sources.txt` and builds `index/docs.json`
-4. **Start server**
-
-Skip individual steps with `--skip-index`, `--skip-repos`, `--skip-docs`.

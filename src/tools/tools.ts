@@ -149,11 +149,9 @@ export async function handleToolCall(
   name: ToolName,
   args: Record<string, unknown>
 ): Promise<string> {
-  const index = loadIndex();
-  const typeDetails = getTypeDetails();
-
   switch (name) {
     case "search_api": {
+      const index = loadIndex();
       const query = args.query as string;
       const kind = (args.kind as string) ?? "all";
       const semantic = args.semantic !== false;
@@ -192,6 +190,7 @@ export async function handleToolCall(
     }
 
     case "get_type": {
+      const typeDetails = getTypeDetails();
       const fullName = args.fullName as string;
       const t = typeDetails.get(fullName);
       if (!t) {
@@ -201,6 +200,7 @@ export async function handleToolCall(
     }
 
     case "find_usages": {
+      const typeDetails = getTypeDetails();
       const fullName = args.fullName as string;
       const t = typeDetails.get(fullName);
       if (!t) {
@@ -252,6 +252,7 @@ export async function handleToolCall(
     }
 
     case "find_by_attribute": {
+      const index = loadIndex();
       const attr = args.attribute as string;
       const matches = findByAttribute(attr, index);
 
@@ -304,13 +305,15 @@ export async function handleToolCall(
       }
 
       const __dirname = dirname(fileURLToPath(import.meta.url));
-      const scriptPath = resolve(__dirname, "scrape-sbox-source.ts");
+      const rootDir = resolve(__dirname, "../..");
+      const scriptPath = resolve(rootDir, "src/tools/scrape-sbox-source.ts");
       const fileArg = args.file ? ` "${args.file}"` : "";
 
       try {
         const result = execSync(
           `npx tsx "${scriptPath}" "${url}"${fileArg}`,
           {
+            cwd: rootDir,
             encoding: "utf-8",
             timeout: 120000,
             maxBuffer: 50 * 1024 * 1024,

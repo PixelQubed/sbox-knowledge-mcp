@@ -5,10 +5,3 @@ https://github.com/Facepunch/sbox-battlebugs
 https://github.com/Facepunch/sbox-walker
 https://github.com/Facepunch/sbox-hc1
 https://github.com/Facepunch/sbox-jumpgame
-https://github.com/Softsplit/sandbox-plus-plus
-https://github.com/Softsplit/garryware
-https://github.com/apetavern/grubs
-https://sbox.game/facepunch/ss2/source
-https://sbox.game/facepunch/sbdm/source
-https://sbox.game/facepunch/machines/source
-https://sbox.game/facepunch/deck/source
