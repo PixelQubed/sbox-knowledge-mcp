@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { ApiType } from "../index/schema.js";
@@ -23,12 +24,15 @@ export interface Assembly {
 
 export interface Snapshot { build: Build; assemblies: Assembly[] }
 interface Pointer { id: string; stamp: string }
+interface BuildRecord extends Build { format?: number; payload?: string }
 
 const slots = join(cache, "installed");
 const slotPath = (slot: string) => join(slots, slot);
 const currentPath = (slot: string) => join(slotPath(slot), "current.json");
 const buildsPath = (slot: string) => join(slotPath(slot), "builds");
 const buildPath = (slot: string, id: string) => join(buildsPath(slot), id);
+const digestPattern = /^[a-f0-9]{64}$/;
+const payloadFormat = 1;
 const offlinePollMs = Number(process.env.SBOX_KNOWLEDGE_POLL_MS) || 15_000;
 const pollMs = Math.max(100, offlinePollMs);
 
@@ -45,43 +49,68 @@ function sameScan(expected: Scan): void {
   if (latest.slot !== expected.slot || latest.stamp !== expected.stamp) throw new Error("The selected installation changed during refresh. Retrying on the next check.");
 }
 
+async function readPointer(slot: string): Promise<Pointer | undefined> {
+  try {
+    const pointer = await readJson<Pointer>(currentPath(slot));
+    return pointer && digestPattern.test(pointer.id) && digestPattern.test(pointer.stamp) ? pointer : undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError) return;
+    throw error;
+  }
+}
+
+function validateAssemblies(assemblies: Assembly[] | undefined): asserts assemblies is Assembly[] {
+  if (!Array.isArray(assemblies) || !assemblies.every(a => a && typeof a.Name === "string" && Array.isArray(a.Types)) ||
+    !assemblies.some(a => a.Name === "Sandbox.Engine" && a.Mvid && a.Types.length > 0)) {
+    throw new Error("Snapshot has no valid Sandbox.Engine metadata");
+  }
+}
+
 export async function writeInstalled(slot: string, stamp: string, force: boolean): Promise<void> {
   const engine = selectedScan();
   if (engine.slot !== slot || engine.stamp !== stamp) throw new Error("The selected installation changed before extraction");
-  const current = await readJson<Pointer>(currentPath(slot));
-  if (!force && current?.stamp === stamp && existsSync(join(buildPath(slot, current.id), "assemblies.json"))) return;
+  const current = await readPointer(slot);
+  if (!force && current?.stamp === stamp && await trySnapshot(slot, current.id)) return;
   const fingerprints = Object.fromEntries(await Promise.all(engine.files.map(async path => [basename(path), await hashFile(path)] as const)));
   const metadata = buildMetadata(engine.installation);
   const id = digest(JSON.stringify([metadata, fingerprints]));
   const target = buildPath(slot, id);
-  if (!existsSync(join(target, "assemblies.json"))) {
-    await mkdir(buildsPath(slot), { recursive: true });
+  if (!await trySnapshot(slot, id, force)) {
     await withStage(slotPath(slot), async stage => {
       const request = join(stage, "input.json");
       await writeFile(request, JSON.stringify(engine.inputs));
-      const payload = join(stage, "payload");
-      await mkdir(payload);
-      const extracted = join(payload, "assemblies.json");
+      const payload = `assemblies.${randomUUID()}.json`;
+      const extracted = join(stage, payload);
       await exec(dotnet, [extractor, request, extracted], { timeout: 180_000, windowsHide: true });
-      const assemblies = await readJson<Assembly[]>(extracted);
-      if (!assemblies?.some(a => a.Name === "Sandbox.Engine" && a.Mvid && a.Types.length > 0)) {
-        throw new Error("Extraction produced no valid Sandbox.Engine metadata");
-      }
-      const build: Build = { ...metadata, id, indexedAt: new Date().toISOString(), fingerprints };
-      await writeFile(join(payload, "build.json"), JSON.stringify(build));
+      validateAssemblies(await readJson<Assembly[]>(extracted));
       sameScan(engine);
-      await rename(payload, target);
+      await mkdir(target, { recursive: true });
+      await rename(extracted, join(target, payload));
+      // Readers already holding the old descriptor can finish opening its payload.
+      const build: BuildRecord = { ...metadata, id, indexedAt: new Date().toISOString(), fingerprints, format: payloadFormat, payload };
+      await publishJson(join(target, "build.json"), build);
     });
   }
   sameScan(engine);
   await publishJson(currentPath(slot), { id, stamp } satisfies Pointer);
 }
 
-async function loadSnapshot(slot: string, id: string): Promise<Snapshot> {
+async function loadSnapshot(slot: string, id: string, requireCurrentFormat = false): Promise<Snapshot> {
   const dir = buildPath(slot, id);
-  const [build, assemblies] = await Promise.all([readJson<Build>(join(dir, "build.json")), readJson<Assembly[]>(join(dir, "assemblies.json"))]);
-  if (!build || build.id !== id || !assemblies?.length) throw new Error("Invalid installed snapshot");
+  const build = await readJson<BuildRecord>(join(dir, "build.json"));
+  if (!build || build.id !== id || (build.format !== undefined && build.format !== payloadFormat) ||
+    (requireCurrentFormat && build.format !== payloadFormat) ||
+    (build.payload !== undefined && !/^assemblies\.[a-f0-9-]{36}\.json$/.test(build.payload))) {
+    throw new Error("Missing or unsupported installed snapshot descriptor");
+  }
+  const assemblies = await readJson<Assembly[]>(join(dir, build.payload ?? "assemblies.json"));
+  validateAssemblies(assemblies);
   return { build, assemblies };
+}
+
+async function trySnapshot(slot: string, id: string, requireCurrentFormat = false): Promise<Snapshot | undefined> {
+  try { return await loadSnapshot(slot, id, requireCurrentFormat); }
+  catch { return; }
 }
 
 let selected: Scan | undefined;
@@ -96,11 +125,27 @@ let retryAt = 0;
 let publicationPending = false;
 let onBuildChange: (() => void) | undefined;
 
-async function adopt(slot: string, pointer: Pointer): Promise<void> {
+async function adopt(slot: string, pointer: Pointer, force = false): Promise<void> {
   const previous = active?.snapshot.build.id;
-  const snapshot = active?.slot === slot && active.snapshot.build.id === pointer.id ? active.snapshot : await loadSnapshot(slot, pointer.id);
+  const snapshot = !force && active?.slot === slot && active.snapshot.build.id === pointer.id ? active.snapshot : await loadSnapshot(slot, pointer.id);
   active = { slot, stamp: pointer.stamp, snapshot };
   if (previous && previous !== pointer.id) onBuildChange?.();
+}
+
+async function useLastValid(slot: string, pointer?: Pointer): Promise<void> {
+  if (active?.slot === slot) return;
+  if (pointer) {
+    try { await adopt(slot, pointer); return; }
+    catch { /* A published descriptor may have been damaged outside the writer. */ }
+  }
+  for (const build of await retainedBuilds(slot)) {
+    if (build.id === pointer?.id) continue;
+    const snapshot = await trySnapshot(slot, build.id);
+    if (snapshot) {
+      active = { slot, stamp: "", snapshot };
+      return;
+    }
+  }
 }
 
 async function check(force: boolean): Promise<void> {
@@ -112,8 +157,7 @@ async function check(force: boolean): Promise<void> {
     try { engine = scan(installation); }
     catch (error) {
       const slot = installationSlot(installation);
-      const previous = await readJson<Pointer>(currentPath(slot));
-      if (previous && (active?.slot !== slot || active?.stamp !== previous.stamp)) await adopt(slot, previous);
+      await useLastValid(slot, await readPointer(slot));
       throw error;
     }
     selected = engine;
@@ -121,8 +165,13 @@ async function check(force: boolean): Promise<void> {
       refreshError = undefined;
       return;
     }
-    const pointer = await readJson<Pointer>(currentPath(engine.slot));
-    if (pointer && (active?.slot !== engine.slot || active.stamp !== pointer.stamp)) await adopt(engine.slot, pointer);
+    const pointer = await readPointer(engine.slot);
+    if (pointer && (active?.slot !== engine.slot || active.stamp !== pointer.stamp)) {
+      try { await adopt(engine.slot, pointer); }
+      catch { await useLastValid(engine.slot, pointer); }
+    } else if (!pointer) {
+      await useLastValid(engine.slot);
+    }
     if (!force && active?.slot === engine.slot && active.stamp === engine.stamp) {
       refreshError = undefined;
       return;
@@ -132,9 +181,9 @@ async function check(force: boolean): Promise<void> {
     publicationPending = true;
     try {
       await runWorker(`installed-${engine.slot}`, ["installed", engine.slot, engine.stamp, String(force)]);
-      const next = await readJson<Pointer>(currentPath(engine.slot));
+      const next = await readPointer(engine.slot);
       if (!next || next.stamp !== engine.stamp) throw new Error("Refresh did not publish the expected installation stamp");
-      if (active?.stamp !== next.stamp || active.slot !== engine.slot) await adopt(engine.slot, next);
+      await adopt(engine.slot, next, true);
     } finally {
       publicationPending = false;
     }
@@ -187,21 +236,31 @@ export function installedProvenance(): string {
   return `API provenance: ${status.current ? "confirmed installed metadata" : "last indexed metadata (stale or refreshing)"} · ${describeBuild(active.snapshot.build)}${refreshError ? ` · ${refreshError}` : ""}.`;
 }
 
+async function retainedBuilds(slot: string): Promise<Build[]> {
+  const ids = await readdir(buildsPath(slot)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const builds: Build[] = [];
+  for (const id of ids.filter(id => digestPattern.test(id))) {
+    try {
+      const build = await readJson<BuildRecord>(join(buildPath(slot, id), "build.json"));
+      if (build?.id === id && typeof build.indexedAt === "string") builds.push(build);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  return builds.sort((a, b) => b.indexedAt.localeCompare(a.indexedAt));
+}
+
 export async function catalog(): Promise<{ slot: string; build: Build }[]> {
   const dirs = await readdir(slots, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });
   const builds: { slot: string; build: Build }[] = [];
-  for (const dir of dirs.filter(d => d.isDirectory())) {
-    const ids = await readdir(buildsPath(dir.name)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    });
-    for (const id of ids.filter(id => /^[a-f0-9]{64}$/.test(id))) {
-      const build = await readJson<Build>(join(buildPath(dir.name, id), "build.json"));
-      if (build?.id === id) builds.push({ slot: dir.name, build });
-    }
+  for (const dir of dirs.filter(d => d.isDirectory() && digestPattern.test(d.name))) {
+    for (const build of await retainedBuilds(dir.name)) builds.push({ slot: dir.name, build });
   }
   return builds.sort((a, b) => b.build.indexedAt.localeCompare(a.build.indexedAt));
 }

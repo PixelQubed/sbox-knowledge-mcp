@@ -178,6 +178,27 @@ test("STDIO build refresh, exact API evidence, concurrent writers and failure re
   assert.deepEqual(diff.newlyObsolete.ids, [`Sandbox.Engine/${overload}`]);
   assert.match(await a.query("lookup_api", { fullName: type, build: oldBuild.id, member: "Removed" }), /"matchedMembers": 1/);
 
+  const published = join(buildDir, newBuild.id, "build.json");
+  const descriptor = await readJson(published);
+  const damaged = join(buildDir, newBuild.id, descriptor.payload ?? "assemblies.json");
+  await writeFile(damaged, "[");
+  await writeFile(corrupt, "not a PE file");
+  const restart = await client();
+  const recovery = await until(() => status(restart), result => result.installed.state === "stale" && result.installed.lastError);
+  assert.equal(recovery.installed.indexedBuild.id, oldBuild.id);
+  assert.match(await restart.query("lookup_api", { fullName: type, member: "Removed" }), /last indexed metadata/);
+  await rm(corrupt);
+  const repaired = JSON.parse(await restart.query("refresh_knowledge", { wait: true }));
+  assert.equal(repaired.installed.current, true);
+  assert.equal(repaired.installed.indexedBuild.id, newBuild.id);
+  assert.notEqual((await readJson(published)).payload, descriptor.payload);
+  assert.equal(await readFile(damaged, "utf8"), "[");
+
+  await writeFile(pointer, "{");
+  const rebuiltPointer = JSON.parse(await restart.query("refresh_knowledge", { wait: true }));
+  assert.equal(rebuiltPointer.installed.current, true);
+  assert.equal((await readJson(pointer)).id, newBuild.id);
+
   const online = join(cache, "online");
   const url = "https://github.com/Facepunch/sbox-public";
   const sourceDir = join(online, "git", `sbox-public-${sha(url).slice(0, 12)}`);
