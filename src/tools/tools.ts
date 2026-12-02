@@ -14,6 +14,7 @@ import { exec } from "../knowledge/engine.js";
 import { currentSnapshot } from "../knowledge/installed.js";
 import { sourceProvenance } from "../knowledge/online.js";
 import { diffApi, knowledgeStatus, lookupApi, refreshKnowledge, sourceLookup } from "../knowledge/queries.js";
+import { smokeApi } from "../knowledge/smoke.js";
 
 const exactType = {
   fullName: z.string().describe("Fully qualified installed type name or T: XML documentation ID"),
@@ -24,7 +25,14 @@ const exactType = {
   limit: z.number().int().min(1).max(100).optional(),
 };
 
+const smokeInput = { fullName: exactType.fullName, member: exactType.member, assembly: exactType.assembly,
+  engines: z.array(z.string()).max(24).optional().describe("Installation aliases from knowledge_status. Omit to check all discovered installations.") };
+
 export const tools = {
+  smoke_api: {
+    description: "Compare one type or member across configured installed s&box versions without starting an editor. Reports differences and missing installations independently.",
+    inputSchema: smokeInput,
+  },
   knowledge_status: {
     description: "Report selected and indexed engine builds, staleness, running editor discovery, and independent online source revisions.",
     inputSchema: { includeBuilds: z.boolean().optional().default(false).describe("List retained builds for lookup and comparison") },
@@ -187,6 +195,7 @@ export async function handleToolCall(
   args: Record<string, unknown>
 ): Promise<string> {
   switch (name) {
+    case "smoke_api": return JSON.stringify(await smokeApi(z.object(smokeInput).parse(args)), null, 2);
     case "knowledge_status": return knowledgeStatus(args.includeBuilds === true);
     case "refresh_knowledge": return refreshKnowledge((args.scope ?? "installed") as "installed" | "online" | "all", args.wait === true);
     case "lookup_api": return lookupApi(args as Parameters<typeof lookupApi>[0]);

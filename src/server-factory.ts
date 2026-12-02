@@ -15,7 +15,7 @@ export const SERVER_DESCRIPTION =
 // self-contained (they're the most likely to be used when deciding how to use the server).
 export const SERVER_INSTRUCTIONS = `You are connected to the s&box knowledge server.
 
-Start with knowledge_status when planning API-dependent work. Use lookup_api for installed signatures and exact overloads, api_availability for editor and gameplay evidence, and diff_api for retained builds. Treat stale and unmatched provenance explicitly. Public metadata alone does not establish sandbox permission.
+Start with knowledge_status when planning API-dependent work. Use lookup_api for installed signatures and exact overloads, api_availability for editor and gameplay evidence, and diff_api for retained builds. Use smoke_api when comparing installed versions. Treat stale and unmatched provenance explicitly. Public metadata alone does not establish sandbox permission.
 
 WORKFLOW
 1. For an exact API question (a class, method, or property), use search_api with kind=type to find types, then get_type for full details. Use find_usages to see how a type is referenced, and find_by_attribute to find members with a specific attribute like Rpc or ConVar.

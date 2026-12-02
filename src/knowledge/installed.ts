@@ -247,6 +247,20 @@ export async function prepareInstalled(): Promise<void> {
   if (!active) await update;
 }
 
+export async function snapshotForInstallation(installation: Installation): Promise<Snapshot> {
+  const expected = scan(installation);
+  let pointer = await readPointer(expected.slot);
+  let snapshot = pointer?.stamp === expected.stamp ? await trySnapshot(expected.slot, pointer.id, true) : undefined;
+  if (!snapshot) {
+    await runWorker(`installed-${expected.slot}`, ["installed", expected.slot, expected.stamp, "false"], { SBOX_ENGINE_PATH: installation.path });
+    pointer = await readPointer(expected.slot);
+    if (pointer?.stamp === expected.stamp) snapshot = await loadSnapshot(expected.slot, pointer.id, true);
+  }
+  const latest = discover().installations.find(item => installationSlot(item) === expected.slot);
+  if (!snapshot || !latest || scan(latest).stamp !== expected.stamp) throw new Error("The installation changed during the smoke check. Retry this build.");
+  return snapshot;
+}
+
 export function installedStatus() {
   const current = checked && !refreshError && !publicationPending && !!selected && !!active && active.slot === selected.slot && active.stamp === selected.stamp;
   return { current, state: refreshError ? (active ? "stale" : "unavailable") : publicationPending ? "refreshing" :

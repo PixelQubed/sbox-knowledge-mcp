@@ -16,8 +16,9 @@ Set `SBOX_ENGINE_PATH` to an installation root or configured alias. The next cho
 {
   "installation": "staging",
   "installations": {
+    "release": "D:/SteamRelease/steamapps/common/sbox",
     "staging": "C:/Program Files (x86)/Steam/steamapps/common/sbox",
-    "local-source-build": "D:/Engine/sbox-public/game"
+    "sbox-public": "D:/Engine/sbox-public/game"
   },
   "steamLibraries": ["D:/SteamLibrary"]
 }
@@ -35,6 +36,9 @@ Engine builds use `.version`, Steam's build ID and branch where available, and S
 | `api_availability` | Accessibility, editor reference scope, and sandbox evidence. Installed assembly-wide allow-list evidence does not certify a concrete C# usage. |
 | `get_managed_source` | Pinned managed source by repository path or unambiguous filename. Supply `fullName` and `member` to resolve installed source-location attributes when present. |
 | `diff_api` | Added, removed, changed, and obsolete symbols across retained builds. Set `fullName` to focus on a type. |
+| `smoke_api` | Compare a symbol's installed metadata across named engine installations. Reports unavailable engines independently and leaves the selected installation in use. |
+
+For a smoke test outside an agent, run `npm run smoke:api -- --type Sandbox.PhysicsWorld --engine release --engine staging --engine sbox-public`. Use `--member` with a name or exact XML documentation ID for an overload. Exit code `0` means agreement across distinct builds, `1` means differences, and `2` means insufficient coverage or an invocation error. A source checkout needs a built `game/bin/managed` directory. The API smoke check reads installed metadata. For behavioral regressions, run the same controlled reproduction on each authorized engine build and record the outcome alongside its digest.
 
 Exact sandbox outcomes can be supplied through a local `accessEvidence` JSON file referenced in `knowledge.local.json`. Record controlled results from the engine compiler for the exact context. The evidence must carry `buildId`, `compilerSha256` from `knowledge_status`, and a `symbols` map keyed by `assembly/XML-doc-ID`. Each value carries `outcome` (`allowed` or `denied`) and an `evidence` description. Evidence for another build is ignored. Public visibility and a broad allow-list entry remain separate from a confirmed compiler outcome. [Facepunch API whitelist](https://sbox.game/dev/doc/code/code-basics/api-whitelist)
 

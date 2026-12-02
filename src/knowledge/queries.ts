@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ApiConstructor, ApiField, ApiMethod, ApiProperty, ApiType, Attribute, GenericParameter } from "../index/schema.js";
-import { configuration, discover, editorStatus, root } from "./engine.js";
+import { configuration, digest, discover, editorStatus, root } from "./engine.js";
 import { catalog, currentSnapshot, describeBuild, installedProvenance, installedStatus, lookupBuild, prepareInstalled, refreshInstalled, snapshotTypes, type Snapshot } from "./installed.js";
 import { managedSource, onlineStatus, refreshOnline } from "./online.js";
 
@@ -178,6 +178,20 @@ function memberFacts(member: Member) {
         metadataFlags: method.MetadataFlags, attributes: attributeFacts(method.Attributes),
         returnAttributes: attributeFacts(method.ReturnAttributes), callingConvention: method.CallingConvention }])) } : {}),
   };
+}
+
+export function smokeSignature(snapshot: Snapshot, fullName: string, member?: string, assembly?: string) {
+  const type = findType(snapshot, fullName, assembly);
+  if (!type) return { status: "type-missing" as const };
+  const selected = members(type).filter(item => member ? item.DocId === member || item.Name === member :
+    ["public", "protected", "protected internal"].includes(item.Accessibility ?? ""));
+  if (member && !selected.length) return { status: "member-missing" as const, assembly: type.Assembly };
+  const facts = selected.map(item => [item.DocId, memberFacts(item)] as const).sort(([a], [b]) => (a ?? "").localeCompare(b ?? ""));
+  const evidence = evidenceFor(snapshot);
+  return { status: "present" as const, assembly: type.Assembly, signature: digest(JSON.stringify([typeFacts(type), facts])),
+    availability: available(snapshot, type, type, evidence),
+    ...(member ? { overloads: selected.slice(0, 30).map(item => ({ id: item.DocId, availability: available(snapshot, type, item, evidence) })),
+      totalOverloads: selected.length } : { publicMembers: selected.length }) };
 }
 
 interface DiffEntry { id: string; obsolete: boolean; signature: Record<string, unknown> }

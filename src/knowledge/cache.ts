@@ -31,12 +31,13 @@ export async function withStage<T>(parent: string, task: (path: string) => Promi
   finally { await rm(stage, { recursive: true, force: true }); }
 }
 
-export async function runWorker(lock: string, args: string[]): Promise<void> {
+export async function runWorker(lock: string, args: string[], environment?: NodeJS.ProcessEnv): Promise<void> {
   const lockPath = join(cache, "locks", `${lock}.sqlite`);
   await mkdir(dirname(lockPath), { recursive: true });
   try {
     await exec(process.execPath, [worker, lockPath, ...args], {
       timeout: 14 * 60_000, maxBuffer: 1024 * 1024, windowsHide: true,
+      env: environment ? { ...process.env, ...environment } : undefined,
     });
   } catch (error) {
     const failure = error as Error & { stderr?: string };
