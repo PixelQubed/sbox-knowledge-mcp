@@ -1,10 +1,11 @@
 import { writeInstalled } from "./installed.js";
 import { writeOnline } from "./online.js";
 import { DatabaseSync } from "node:sqlite";
+import { toNamespacedPath } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const [lockPath, task, ...args] = process.argv.slice(2);
-const lock = new DatabaseSync(lockPath);
+const lock = new DatabaseSync(toNamespacedPath(lockPath));
 try {
   // Keep the lock in the writer process. SQLite releases it if the writer is killed.
   const deadline = Date.now() + 10 * 60_000;

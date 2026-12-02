@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ApiConstructor, ApiField, ApiMethod, ApiProperty, ApiType, Attribute, GenericParameter } from "../index/schema.js";
 import { configuration, discover, editorStatus, root } from "./engine.js";
-import { catalog, currentSnapshot, describeBuild, installedProvenance, installedStatus, lookupBuild, prepareInstalled, refreshInstalled, type Snapshot } from "./installed.js";
+import { catalog, currentSnapshot, describeBuild, installedProvenance, installedStatus, lookupBuild, prepareInstalled, refreshInstalled, snapshotTypes, type Snapshot } from "./installed.js";
 import { managedSource, onlineStatus, refreshOnline } from "./online.js";
 
 type Member = ApiConstructor | ApiField | ApiMethod | ApiProperty;
@@ -56,8 +56,7 @@ function metadata(type: ApiType) {
 }
 
 function findType(snapshot: Snapshot, name: string, assembly?: string): ApiType | undefined {
-  const candidates = snapshot.assemblies.filter(a => !assembly || a.Name === assembly).flatMap(a =>
-    a.Types.filter(t => t.FullName === name || t.DocId === name));
+  const candidates = [...snapshotTypes(snapshot, name, assembly)];
   if (candidates.length > 1) throw new Error(`Type is ambiguous. Specify an assembly: ${candidates.map(t => t.Assembly).join(", ")}`);
   return candidates[0];
 }
@@ -185,7 +184,7 @@ interface DiffEntry { id: string; obsolete: boolean; signature: Record<string, u
 function comparison(snapshot: Snapshot, fullName: string | undefined, includeInternal: boolean): Map<string, DiffEntry> {
   const entries = new Map<string, DiffEntry>();
   for (const assembly of snapshot.assemblies) {
-    for (const type of assembly.Types) {
+    for (const type of snapshotTypes(snapshot, fullName, assembly.Name)) {
       if ((fullName && type.FullName !== fullName) || (!includeInternal && !type.ExternallyVisible)) continue;
       const key = (symbol: Symbol) => `${assembly.Name}/${symbol.DocId}`;
       entries.set(key(type), { id: key(type), obsolete: !!type.Obsolete, signature: typeFacts(type) });

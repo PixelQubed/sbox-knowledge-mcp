@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import type { ApiIndex, ApiType, TypeIndexEntry } from "./schema.js";
-import { currentSnapshot } from "../knowledge/installed.js";
+import { currentSnapshot, snapshotTypes } from "../knowledge/installed.js";
 import { project } from "../knowledge/projection.js";
 import { onlineApiPath } from "../knowledge/online.js";
 
@@ -26,7 +26,7 @@ function onlineDir(): string {
 
 export function loadIndex(): ApiIndex {
   const snapshot = currentSnapshot();
-  if (snapshot) return project(snapshot).index;
+  if (snapshot && !snapshot.store) return project(snapshot).index;
   const dir = onlineDir();
   if (cachedIndex) return cachedIndex;
   const path = resolve(dir, "index.json");
@@ -42,7 +42,7 @@ export function loadIndex(): ApiIndex {
 
 export function loadTypes(): ApiType[] {
   const snapshot = currentSnapshot();
-  if (snapshot) return project(snapshot).types;
+  if (snapshot) return snapshot.store ? [...snapshotTypes(snapshot)] : project(snapshot).types;
   const dir = onlineDir();
   if (cachedTypes) return cachedTypes;
   const path = resolve(dir, "types.json");

@@ -73,6 +73,7 @@ test("STDIO build refresh, exact API evidence, concurrent writers and failure re
       public U Build<U>(ref U input) where U : struct => input;
       public int Value { get; private set; }
       public ${second ? "readonly " : ""}int Settings;
+      public Base Parent;
       public event Action Updated;
       ${second ? "public void Added() { }" : "public void Removed() { }"}
       private void Hidden() { }
@@ -139,6 +140,9 @@ test("STDIO build refresh, exact API evidence, concurrent writers and failure re
   assert.match((await a.query("api_availability", { fullName: type, member: "Fire" })), /unverified by sandbox compiler policy/);
   assert.match((await a.query("lookup_api", { fullName: type, member: "Value" })), /"set":\s*\{[^}]*"visibility": "private"/);
   assert.match((await a.query("search_api", { query: "Fixture", kind: "type" })), /Sandbox\.Fixture/);
+  assert.match(await a.query("find_usages", { fullName: "Sandbox.Base" }), /Type of field .*Fixture`1\.Parent/);
+  assert.match(await a.query("find_by_attribute", { attribute: "Sandbox.Base" }), /Sandbox\.Fixture/);
+  assert.match((await readJson(join(buildDir, oldBuild.id, "build.json"))).payload, /^api\..+\.sqlite$/);
   await delay(420);
   assert.deepEqual(await readdir(buildDir), [oldBuild.id]);
   assert.equal(await readFile(pointer, "utf8"), original);

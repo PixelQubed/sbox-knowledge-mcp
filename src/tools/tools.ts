@@ -11,6 +11,7 @@ import {
 import { search } from "../index/search.js";
 import { searchDocs, getDoc } from "../index/docs-search.js";
 import { exec } from "../knowledge/engine.js";
+import { currentSnapshot } from "../knowledge/installed.js";
 import { sourceProvenance } from "../knowledge/online.js";
 import { diffApi, knowledgeStatus, lookupApi, refreshKnowledge, sourceLookup } from "../knowledge/queries.js";
 
@@ -193,7 +194,6 @@ export async function handleToolCall(
     case "get_managed_source": return sourceLookup(args as Parameters<typeof sourceLookup>[0]);
     case "diff_api": return diffApi(args as Parameters<typeof diffApi>[0]);
     case "search_api": {
-      const index = loadIndex();
       const query = args.query as string;
       const kind = (args.kind as string) ?? "all";
       const semantic = args.semantic !== false && /\s/.test(query);
@@ -216,8 +216,7 @@ export async function handleToolCall(
       if (members.length > 0) {
         results.push("## Members\n");
         for (const m of members) {
-          const entry = index.types[m.typeName];
-          const brief = entry?.Summary?.slice(0, 120) ?? "";
+          const brief = m.summary?.slice(0, 120) ?? "";
           results.push(
             `- **${m.id}** (${m.kind})${brief ? ` — ${brief}` : ""}`
           );
@@ -232,9 +231,9 @@ export async function handleToolCall(
     }
 
     case "get_type": {
-      const typeDetails = getTypeDetails();
       const fullName = args.fullName as string;
-      const t = typeDetails.get(fullName);
+      const store = currentSnapshot()?.store;
+      const t = store ? store.preferredType(fullName) : getTypeDetails().get(fullName);
       if (!t) {
         return `Type "${fullName}" not found. Use search_api to find the correct name.`;
       }
@@ -242,16 +241,17 @@ export async function handleToolCall(
     }
 
     case "find_usages": {
-      const typeDetails = getTypeDetails();
+      const store = currentSnapshot()?.store;
+      const typeDetails = store ? undefined : getTypeDetails();
       const fullName = args.fullName as string;
-      const t = typeDetails.get(fullName);
+      const t = store ? store.preferredType(fullName) : typeDetails?.get(fullName);
       if (!t) {
         return `Type "${fullName}" not found. Use search_api to find the correct name.`;
       }
 
-      const usages: string[] = [];
+      const usages = store?.usages(fullName) ?? [];
 
-      for (const other of typeDetails.values()) {
+      for (const other of typeDetails?.values() ?? []) {
         if (other.FullName === fullName) continue;
 
         for (const m of [...(other.Methods ?? []), ...(other.Constructors ?? [])]) {
@@ -277,10 +277,9 @@ export async function handleToolCall(
       }
 
       if (usages.length === 0 && t.BaseType) {
-        const subtypes = [...typeDetails.values()]
-          .filter((st) => st.BaseType === fullName)
-          .map((st) => `- **${st.FullName}** extends ${fullName}`);
-        usages.push(...subtypes);
+        const subtypes = store?.subtypes(fullName) ?? [...(typeDetails?.values() ?? [])]
+          .filter(st => st.BaseType === fullName).map(st => st.FullName);
+        usages.push(...subtypes.map(name => `- **${name}** extends ${fullName}`));
       }
 
       if (t.BaseType) {
@@ -294,24 +293,15 @@ export async function handleToolCall(
     }
 
     case "find_by_attribute": {
-      const index = loadIndex();
       const attr = args.attribute as string;
-      const matches = findByAttribute(attr, index);
-
-      const results: string[] = [];
-      let count = 0;
-      for (const m of matches) {
-        if (count > 50) {
-          results.push(`... and ${matches.length - 50} more`);
-          break;
-        }
-        const typeEntry = index.types[m.targetType];
-        const suffix = typeEntry?.Summary
-          ? ` — ${typeEntry.Summary.slice(0, 100)}`
-          : "";
-        results.push(`- **${m.id}** (${m.targetType})${suffix}`);
-        count++;
-      }
+      const store = currentSnapshot()?.store;
+      const index = store ? undefined : loadIndex();
+      const legacy = index ? findByAttribute(attr, index) : [];
+      const matches = store?.attributes(attr) ?? legacy.slice(0, 50).map(m => ({ ...m,
+        summary: index?.types[m.targetType]?.Summary, total: legacy.length }));
+      const results = matches.map(m => `- **${m.id}** (${m.targetType})${m.summary ? ` — ${m.summary.slice(0, 100)}` : ""}`);
+      const remaining = (matches[0]?.total ?? 0) - matches.length;
+      if (remaining > 0) results.push(`... and ${remaining} more`);
 
       if (results.length === 0) {
         return `No members found with attribute matching "${attr}".`;

@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import type { ApiType } from "../index/schema.js";
 import { publishJson, readJson, runWorker, withStage } from "./cache.js";
 import { buildMetadata, cache, digest, discover, dotnet, exec, extractor, hashFile, installationSlot, scan, type Installation, type Scan } from "./engine.js";
+import { InstalledStore, writeInstalledStore } from "./installed-store.js";
 
 export interface Build extends ReturnType<typeof buildMetadata> {
   id: string;
@@ -22,7 +23,7 @@ export interface Assembly {
   Types: ApiType[];
 }
 
-export interface Snapshot { build: Build; assemblies: Assembly[] }
+export interface Snapshot { build: Build; assemblies: Assembly[]; store?: InstalledStore }
 interface Pointer { id: string; stamp: string }
 interface BuildRecord extends Build { format?: number; payload?: string }
 
@@ -32,7 +33,7 @@ const currentPath = (slot: string) => join(slotPath(slot), "current.json");
 const buildsPath = (slot: string) => join(slotPath(slot), "builds");
 const buildPath = (slot: string, id: string) => join(buildsPath(slot), id);
 const digestPattern = /^[a-f0-9]{64}$/;
-const payloadFormat = 1;
+const payloadFormat = 2;
 const offlinePollMs = Number(process.env.SBOX_KNOWLEDGE_POLL_MS) || 15_000;
 const pollMs = Math.max(100, offlinePollMs);
 
@@ -70,24 +71,33 @@ export async function writeInstalled(slot: string, stamp: string, force: boolean
   const engine = selectedScan();
   if (engine.slot !== slot || engine.stamp !== stamp) throw new Error("The selected installation changed before extraction");
   const current = await readPointer(slot);
-  if (!force && current?.stamp === stamp && await trySnapshot(slot, current.id)) return;
+  if (!force && current?.stamp === stamp && await trySnapshot(slot, current.id, true)) return;
   const fingerprints = Object.fromEntries(await Promise.all(engine.files.map(async path => [basename(path), await hashFile(path)] as const)));
   const metadata = buildMetadata(engine.installation);
   const id = digest(JSON.stringify([metadata, fingerprints]));
   const target = buildPath(slot, id);
-  if (!await trySnapshot(slot, id, force)) {
+  if (!await trySnapshot(slot, id, true, force)) {
     await withStage(slotPath(slot), async stage => {
-      const request = join(stage, "input.json");
-      await writeFile(request, JSON.stringify(engine.inputs));
-      const payload = `assemblies.${randomUUID()}.json`;
-      const extracted = join(stage, payload);
-      await exec(dotnet, [extractor, request, extracted], { timeout: 180_000, windowsHide: true });
-      validateAssemblies(await readJson<Assembly[]>(extracted));
+      const legacy = await trySnapshot(slot, id);
+      let assemblies = legacy?.assemblies;
+      if (!assemblies || legacy?.store) {
+        if (!existsSync(extractor)) throw new Error("Installed metadata extractor missing. Run npm run build:metadata.");
+        const request = join(stage, "input.json");
+        const extracted = join(stage, "assemblies.json");
+        await writeFile(request, JSON.stringify(engine.inputs));
+        await exec(dotnet, [extractor, request, extracted], { timeout: 180_000, windowsHide: true });
+        assemblies = await readJson<Assembly[]>(extracted);
+      }
+      validateAssemblies(assemblies);
+      const payload = `api.${randomUUID()}.sqlite`;
+      const database = join(stage, payload);
+      const build: BuildRecord = { ...metadata, id, indexedAt: new Date().toISOString(), fingerprints, format: payloadFormat, payload };
+      writeInstalledStore(database, { build, assemblies });
+      new InstalledStore(database).assemblies(id, true);
       sameScan(engine);
       await mkdir(target, { recursive: true });
-      await rename(extracted, join(target, payload));
+      await rename(database, join(target, payload));
       // Readers already holding the old descriptor can finish opening its payload.
-      const build: BuildRecord = { ...metadata, id, indexedAt: new Date().toISOString(), fingerprints, format: payloadFormat, payload };
       await publishJson(join(target, "build.json"), build);
     });
   }
@@ -95,11 +105,14 @@ export async function writeInstalled(slot: string, stamp: string, force: boolean
   await publishJson(currentPath(slot), { id, stamp } satisfies Pointer);
 }
 
-async function loadSnapshot(slot: string, id: string, requireCurrentFormat = false): Promise<Snapshot> {
+async function loadSnapshot(slot: string, id: string, requireCurrentFormat = false, integrity = false): Promise<Snapshot> {
   const dir = buildPath(slot, id);
   const build = await readJson<BuildRecord>(join(dir, "build.json"));
-  if (!build || build.id !== id || (build.format !== undefined && build.format !== payloadFormat) ||
-    (requireCurrentFormat && build.format !== payloadFormat) ||
+  if (build?.id === id && build.format === payloadFormat && build.payload && /^api\.[a-f0-9-]{36}\.sqlite$/.test(build.payload)) {
+    const store = new InstalledStore(join(dir, build.payload));
+    return { build, store, assemblies: store.assemblies(id, integrity) };
+  }
+  if (!build || build.id !== id || requireCurrentFormat || (build.format !== undefined && build.format !== 1) ||
     (build.payload !== undefined && !/^assemblies\.[a-f0-9-]{36}\.json$/.test(build.payload))) {
     throw new Error("Missing or unsupported installed snapshot descriptor");
   }
@@ -108,9 +121,20 @@ async function loadSnapshot(slot: string, id: string, requireCurrentFormat = fal
   return { build, assemblies };
 }
 
-async function trySnapshot(slot: string, id: string, requireCurrentFormat = false): Promise<Snapshot | undefined> {
-  try { return await loadSnapshot(slot, id, requireCurrentFormat); }
+async function trySnapshot(slot: string, id: string, requireCurrentFormat = false, integrity = false): Promise<Snapshot | undefined> {
+  try { return await loadSnapshot(slot, id, requireCurrentFormat, integrity); }
   catch { return; }
+}
+
+export function* snapshotTypes(snapshot: Snapshot, fullName?: string, assembly?: string): Iterable<ApiType> {
+  if (snapshot.store) {
+    yield* snapshot.store.types(fullName, assembly);
+    return;
+  }
+  for (const entry of snapshot.assemblies) {
+    if (assembly && entry.Name !== assembly) continue;
+    for (const type of entry.Types) if (!fullName || type.FullName === fullName || type.DocId === fullName) yield type;
+  }
 }
 
 let selected: Scan | undefined;
@@ -161,23 +185,28 @@ async function check(force: boolean): Promise<void> {
       throw error;
     }
     selected = engine;
-    if (!force && active?.slot === engine.slot && active.stamp === engine.stamp) {
+    if (!force && active?.slot === engine.slot && active.stamp === engine.stamp && active.snapshot.store) {
       refreshError = undefined;
       return;
     }
     const pointer = await readPointer(engine.slot);
     if (pointer && (active?.slot !== engine.slot || active.stamp !== pointer.stamp)) {
-      try { await adopt(engine.slot, pointer); }
-      catch { await useLastValid(engine.slot, pointer); }
+      // When the scan is current, let the worker migrate a legacy payload without reading it into the client process.
+      let descriptor: BuildRecord | undefined;
+      try { descriptor = await readJson<BuildRecord>(join(buildPath(engine.slot, pointer.id), "build.json")); }
+      catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+      if (descriptor?.format === payloadFormat || pointer.stamp !== engine.stamp) {
+        try { await adopt(engine.slot, pointer); }
+        catch { await useLastValid(engine.slot, pointer); }
+      }
     } else if (!pointer) {
       await useLastValid(engine.slot);
     }
-    if (!force && active?.slot === engine.slot && active.stamp === engine.stamp) {
+    if (!force && active?.slot === engine.slot && active.stamp === engine.stamp && active.snapshot.store) {
       refreshError = undefined;
       return;
     }
     if (!force && failedStamp === engine.stamp && Date.now() < retryAt) return;
-    if (!existsSync(extractor)) throw new Error("Installed metadata extractor missing. Run npm run build:metadata.");
     publicationPending = true;
     try {
       await runWorker(`installed-${engine.slot}`, ["installed", engine.slot, engine.stamp, String(force)]);
@@ -189,6 +218,8 @@ async function check(force: boolean): Promise<void> {
     }
     refreshError = undefined;
   } catch (error) {
+    const slot = selected?.slot;
+    if (slot) await readPointer(slot).then(pointer => useLastValid(slot, pointer)).catch(() => undefined);
     refreshError = error instanceof Error ? error.message : String(error);
     failedStamp = selected?.stamp;
     retryAt = Date.now() + 60_000;
