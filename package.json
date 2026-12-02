@@ -24,6 +24,7 @@
     "build-docs": "tsx src/docs/build-docs-index.ts",
     "install:agent-skill": "node scripts/install-agent-skill.mjs",
     "smoke:api": "node dist/knowledge/smoke.js",
+    "reference": "node dist/reference-server.js",
     "test": "npm run build:metadata && tsc --outDir dist-candidate && node --test tests/*.test.mjs"
   },
   "repository": {

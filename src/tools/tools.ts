@@ -198,8 +198,8 @@ export async function handleToolCall(
     case "smoke_api": return JSON.stringify(await smokeApi(z.object(smokeInput).parse(args)), null, 2);
     case "knowledge_status": return knowledgeStatus(args.includeBuilds === true);
     case "refresh_knowledge": return refreshKnowledge((args.scope ?? "installed") as "installed" | "online" | "all", args.wait === true);
-    case "lookup_api": return lookupApi(args as Parameters<typeof lookupApi>[0]);
-    case "api_availability": return lookupApi(args as Parameters<typeof lookupApi>[0], true);
+    case "lookup_api": return lookupApi(z.object(exactType).parse(args));
+    case "api_availability": return lookupApi(z.object(exactType).parse(args), true);
     case "get_managed_source": return sourceLookup(args as Parameters<typeof sourceLookup>[0]);
     case "diff_api": return diffApi(args as Parameters<typeof diffApi>[0]);
     case "search_api": {

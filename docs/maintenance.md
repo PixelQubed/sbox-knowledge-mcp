@@ -6,6 +6,8 @@ Use one checkout with Node.js 22.13 or later, Git, and the .NET 10 SDK. `npm ci`
 
 For an existing installation, retain the upstream revision and a copy of the working `dist/` directory before upgrading. From the same checkout, run `npm test` to build and test `dist-candidate/`. Run `node tests/probe.mjs dist-candidate` against the selected real engine, then deploy the tested candidate to `dist/`. Verify `knowledge_status` and an exact query through each registered client. To roll back, stop the affected MCP sessions, restore the saved `dist/` directory, and reconnect.
 
+After building, run `npm run reference` and open `http://127.0.0.1:3100/` for the local API browser. Select a retained build or compare two builds side by side. Links retain the build ID, type, and exact overload where selected. The reference only serves loopback requests and uses keyword search and cached source without loading the embedding model. Use `SBOX_KNOWLEDGE_REFERENCE_PORT` to choose a different loopback port. Stop it with Ctrl+C.
+
 Run `npm run install:agent-skill` to link the checkout's `sbox-knowledge` skill into Codex, Claude Code, and Antigravity. To select an agent, use `npm run install:agent-skill -- claude` or substitute `codex` or `antigravity`. The links follow the maintained checkout, and the engine's `sbox-cli` bootstrap can update independently. Existing skill directories are preserved. [Antigravity skill locations](https://antigravity.google/docs/skills)
 
 ## Select an installation

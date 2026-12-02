@@ -91,25 +91,35 @@ export async function refreshKnowledge(scope: "installed" | "online" | "all", wa
   return knowledgeStatus(false);
 }
 
-export async function lookupApi(args: { fullName: string; member?: string; assembly?: string; build?: string; offset?: number; limit?: number }, contextOnly = false): Promise<string> {
+interface ApiLookup { fullName: string; member?: string; assembly?: string; build?: string; offset?: number; limit?: number; publicOnly?: boolean }
+
+export async function lookupApiResult(args: ApiLookup, contextOnly = false) {
   if (!args.build) await prepareInstalled();
   const snapshot = await lookupBuild(args.build);
   const type = findType(snapshot, args.fullName, args.assembly);
   const header = describe(snapshot, !!args.build);
-  if (!type) return `${header}\nType ${args.fullName} was not found in the indexed assemblies.`;
+  if (!type) return { provenance: header, message: `Type ${args.fullName} was not found in the indexed assemblies.` };
   const evidence = evidenceFor(snapshot);
   const offset = args.offset ?? 0;
   const limit = args.limit ?? 25;
   const matching = args.member ? members(type).filter(m => m.Name === args.member || m.DocId === args.member) : [];
+  const visibleMembers = args.member || contextOnly ? [] : members(type).filter(item => !args.publicOnly ||
+    ["public", "protected", "protected internal"].includes(item.Accessibility ?? ""));
   const result = {
     assembly: type.Assembly, assemblyMvid: snapshot.assemblies.find(a => a.Name === type.Assembly)?.Mvid,
-    type: metadata(type), availability: available(snapshot, type, type, evidence),
+    type: { ...metadata(type), kind: type.IsInterface ? "interface" : type.IsEnum ? "enum" : type.IsValueType ? "struct" : "class",
+      static: type.IsStatic, abstract: type.IsAbstract, sealed: type.IsSealed }, availability: available(snapshot, type, type, evidence),
     ...(contextOnly || args.member ? {} : { attributes: type.Attributes, documentation: type.Documentation }),
     ...(args.member ? { matchedMembers: matching.length, members: matching.slice(offset, offset + limit).map(member => ({
       ...shape(member), availability: available(snapshot, type, member, evidence), ...(contextOnly ? {} : member),
-    })) } : contextOnly ? {} : { totalMembers: members(type).length, members: members(type).slice(offset, offset + limit).map(shape) }),
+    })) } : contextOnly ? {} : { totalMembers: visibleMembers.length, members: visibleMembers.slice(offset, offset + limit).map(shape) }),
   };
-  return `${header}\n${JSON.stringify(result, null, 2)}`;
+  return { provenance: header, ...result };
+}
+
+export async function lookupApi(args: ApiLookup, contextOnly = false): Promise<string> {
+  const { provenance, ...result } = await lookupApiResult(args, contextOnly);
+  return `${provenance}\n${"message" in result ? result.message : JSON.stringify(result, null, 2)}`;
 }
 
 export async function sourceLookup(args: { path?: string; fullName?: string; member?: string; assembly?: string; source?: string; build?: string; startLine?: number; limit?: number }): Promise<string> {
@@ -212,7 +222,7 @@ function comparison(snapshot: Snapshot, fullName: string | undefined, includeInt
   return entries;
 }
 
-export async function diffApi(args: { from: string; to: string; fullName?: string; includeInternal?: boolean; limit?: number }): Promise<string> {
+export async function diffApiResult(args: { from: string; to: string; fullName?: string; includeInternal?: boolean; limit?: number }) {
   const [from, to] = await Promise.all([lookupBuild(args.from), lookupBuild(args.to)]);
   const before = comparison(from, args.fullName, !!args.includeInternal);
   const after = comparison(to, args.fullName, !!args.includeInternal);
@@ -229,7 +239,11 @@ export async function diffApi(args: { from: string; to: string; fullName?: strin
   const revived = changed.filter(e => !e.obsolete && before.get(e.id)?.obsolete);
   const limit = args.limit ?? 30;
   const list = (entries: DiffEntry[]) => ({ total: entries.length, ids: entries.slice(0, limit).map(e => e.id) });
-  return JSON.stringify({ from: brief(from.build), to: brief(to.build), added: list(added), removed: list(removed),
+  return { from: brief(from.build), to: brief(to.build), added: list(added), removed: list(removed),
     changed: { ...list(changed), details: changed.slice(0, limit).map(({ id, fields }) => ({ id, fields })) },
-    newlyObsolete: list(obsolete), noLongerObsolete: list(revived) }, null, 2);
+    newlyObsolete: list(obsolete), noLongerObsolete: list(revived) };
+}
+
+export async function diffApi(args: Parameters<typeof diffApiResult>[0]): Promise<string> {
+  return JSON.stringify(await diffApiResult(args), null, 2);
 }
