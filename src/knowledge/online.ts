@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join, posix } from "node:path";
@@ -17,6 +18,7 @@ interface Revision {
   updatedAt?: string;
   error?: string;
   etag?: string;
+  gitDirectory?: string;
   matchedEngineCommit?: string;
   engineMatches?: Record<string, string>;
 }
@@ -49,19 +51,36 @@ function sources(): Source[] {
   return [...docs, engine, ...examples];
 }
 
-const repoPath = (source: Source) => join(gitRoot, `${source.name}-${digest(source.url).slice(0, 12)}`);
+const repoKey = (source: Source) => `${source.name}-${digest(source.url).slice(0, 12)}`;
+function repoPath(source: Source, previous?: Revision): string {
+  const key = repoKey(source);
+  const candidate = previous?.gitDirectory;
+  const suffix = candidate?.startsWith(`${key}-`) ? candidate.slice(key.length + 1) : "";
+  return join(gitRoot, suffix && /^[a-f0-9]{32}$/.test(suffix) ? candidate! : key);
+}
 const revisionPath = (source: string, revision: string) => join(files, source, revision);
 
 async function git(args: string[], cwd: string, timeout = 90_000, noLazyFetch = false): Promise<string> {
-  const { stdout } = await exec("git", args, { cwd, timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
+  const { stdout } = await exec("git", ["-c", "core.longpaths=true", ...args], { cwd, timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(noLazyFetch ? { GIT_NO_LAZY_FETCH: "1" } : {}) } });
   return stdout;
+}
+
+function sparsePaths(source: Source): string[] {
+  const prefix = source.subdir ? `/${source.subdir}/` : "/";
+  const suffixes = source.kind === "docs" ? ["md", "html", "htm"] : ["cs", "razor", "md", "sbproj"];
+  return suffixes.map(ext => `${prefix}**/*.${ext}`);
 }
 
 async function updateGit(source: Source, previous: Revision | undefined, hint?: string): Promise<Partial<Revision>> {
   if (!/^[\w.-]+$/.test(source.name) || !source.url.startsWith("https://github.com/")) throw new Error("Expected a configured HTTPS GitHub source");
   if (source.subdir && !validPath(source.subdir)) throw new Error("Invalid configured source directory");
-  const repo = repoPath(source);
+  const existing = repoPath(source, previous);
+  const interrupted = existsSync(join(existing, ".git", "index.lock"));
+  // A killed Git process can leave its index locked. Build another cache
+  // checkout and publish its location only after it works.
+  const gitDirectory = interrupted ? `${repoKey(source)}-${randomUUID().replace(/-/g, "")}` : posix.basename(existing.replace(/\\/g, "/"));
+  const repo = join(gitRoot, gitDirectory);
   const ref = source.branch ? `refs/heads/${source.branch}` : "HEAD";
   if (!existsSync(join(repo, ".git"))) {
     await mkdir(gitRoot, { recursive: true });
@@ -69,13 +88,14 @@ async function updateGit(source: Source, previous: Revision | undefined, hint?: 
       const checkout = join(stage, "checkout");
       await git(["clone", "--depth=1", "--filter=blob:none", "--no-checkout", ...(source.branch ? ["--branch", source.branch] : []),
         "--", source.url, checkout], gitRoot);
-      if (source.subdir) await git(["sparse-checkout", "set", "--cone", "--", source.subdir], checkout);
+      await git(["sparse-checkout", "set", "--no-cone", "--", ...sparsePaths(source)], checkout);
       await rename(checkout, repo);
     });
   }
   const revision = (await git(["ls-remote", "--exit-code", "origin", ref], repo, 20_000)).trim().split(/\s+/)[0];
   if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error("Source did not return a full commit ID");
-  if (previous?.revision !== revision || !existsSync(join(repo, ".git", "index"))) {
+  if (interrupted || previous?.revision !== revision || !existsSync(join(repo, ".git", "index"))) {
+    await git(["sparse-checkout", "set", "--no-cone", "--", ...sparsePaths(source)], repo);
     await git(["fetch", "--depth=1", "--filter=blob:none", "origin", revision], repo);
     await git(["checkout", "--detach", revision], repo);
   }
@@ -86,13 +106,13 @@ async function updateGit(source: Source, previous: Revision | undefined, hint?: 
       await publishJson(path, buildDocsIndex([source], () => repo));
     }
   }
-  const engineMatches = { ...previous?.engineMatches };
+  const engineMatches = { ...(interrupted ? undefined : previous?.engineMatches) };
   let matchedEngineCommit: string | undefined;
   if (source.kind === "engine" && hint && /^[a-f0-9]{7,40}$/.test(hint)) {
     // A release may refer to a commit outside the public repository (e.g. staging PR builds).
     if (revision.startsWith(hint)) matchedEngineCommit = revision;
-    else if (engineMatches[hint]) matchedEngineCommit = engineMatches[hint];
-    else if (previous?.matchedEngineCommit?.startsWith(hint)) matchedEngineCommit = previous.matchedEngineCommit;
+    else if (!interrupted && engineMatches[hint]) matchedEngineCommit = engineMatches[hint];
+    else if (!interrupted && previous?.matchedEngineCommit?.startsWith(hint)) matchedEngineCommit = previous.matchedEngineCommit;
     else {
       try {
         const response = await fetch(`https://api.github.com/repos/Facepunch/sbox-public/commits/${hint}`, { signal: AbortSignal.timeout(10_000) });
@@ -112,7 +132,7 @@ async function updateGit(source: Source, previous: Revision | undefined, hint?: 
     await git(["update-ref", `refs/knowledge-builds/${matchedEngineCommit}`, matchedEngineCommit], repo);
     engineMatches[hint] = matchedEngineCommit;
   }
-  return { revision, matchedEngineCommit, engineMatches: source.kind === "engine" ? engineMatches : undefined };
+  return { revision, gitDirectory, matchedEngineCommit, engineMatches: source.kind === "engine" ? engineMatches : undefined };
 }
 
 function officialSchemaUrl(input: string): string | undefined {
@@ -134,6 +154,10 @@ async function updateSchema(previous?: Revision): Promise<Partial<Revision>> {
     url = parse(await page.text()).querySelectorAll("a").filter(a => /api\.json/i.test(a.text))
       .map(a => officialSchemaUrl(a.getAttribute("href") ?? ""))
       .find(href => href && new URL(href).pathname.endsWith(".json"));
+  }
+  if (!url) {
+    const { findRenderedSchemaLink } = await import("../fetch-link.js");
+    url = officialSchemaUrl(await findRenderedSchemaLink());
   }
   if (!url) throw new Error("Official schema page has no direct JSON download link");
   const previousPath = previous?.revision && revisionPath("official-schema", previous.revision);
@@ -183,8 +207,10 @@ export async function writeOnline(force: boolean): Promise<void> {
         next.sources[spec.name] = { ...previous, name: spec.name, kind: spec.kind, url: spec.url, checkedAt,
           ...updated, error: undefined, updatedAt: updated.revision === previous?.revision ? previous?.updatedAt : checkedAt };
       } catch (error) {
+        const failure = error as Error & { stderr?: string; killed?: boolean };
+        const errorText = failure.killed ? `${spec.name} refresh timed out` : failure.stderr?.trim() || failure.message;
         next.sources[spec.name] = { ...previous, name: spec.name, kind: spec.kind, url: previous?.url ?? spec.url, checkedAt,
-          error: (error as Error).message.split("\n").filter(Boolean).at(-1)?.slice(0, 280) ?? "Source update failed" };
+          error: errorText.split("\n").filter(Boolean).slice(-3).join(" ").slice(0, 360) || "Source update failed" };
       }
     }));
     await publishJson(statePath, next);
@@ -269,7 +295,7 @@ export async function managedSource(path: string, build: Build | undefined, name
   if (!validPath(path) || !/\.(cs|razor)$/i.test(path)) throw new Error("Supply a repository-relative .cs or .razor path or filename");
   const matched = matchedRevision(source, build);
   const revision = matched ?? source.revision;
-  const repo = repoPath(spec);
+  const repo = repoPath(spec, source);
   const entries = async () => (await git(["ls-tree", "-r", "--name-only", revision, "--", spec.subdir ?? "."], repo, 10_000, true)).split(/\r?\n/);
   if (!path.includes("/")) {
     const candidates = (await entries()).filter(candidate => posix.basename(candidate) === path);
