@@ -152,6 +152,16 @@ test("STDIO build refresh, exact API evidence, concurrent writers and failure re
   assert.equal(matrix.distinctBuilds, 2);
   assert.equal(matrix.complete, false);
   assert.deepEqual(matrix.outcomes.map(result => result.status), ["present", "present", "unavailable"]);
+  assert.equal(matrix.baseline.build, oldBuild.id);
+  assert.equal(matrix.comparisons.length, 1);
+  assert.ok(matrix.comparisons[0].changed.details.some(item => item.fields.includes("sealed")));
+  assert.ok(matrix.comparisons[0].newlyObsolete.ids.includes(`Sandbox.Engine/${overload}`));
+  const markdown = await a.query("smoke_api", { fullName: type, member: overload, engines: ["test", "alternate", join(tmp, "unavailable-public")], format: "markdown" });
+  assert.match(markdown, /# s&box API smoke report/);
+  assert.match(markdown, new RegExp(oldBuild.id));
+  assert.match(markdown, /Newly obsolete/);
+  assert.match(markdown, /Installation 3/);
+  assert.ok(!markdown.includes(tmp));
   assert.equal((await status(a)).installed.indexedBuild.id, oldBuild.id);
 
   // Interrupt a queued writer while the previous snapshot is the published one.
@@ -237,4 +247,15 @@ test("STDIO build refresh, exact API evidence, concurrent writers and failure re
   const same = JSON.parse(await alternate.query("smoke_api", { fullName: type, member: overload, engines: ["test", "alternate"] }));
   assert.equal(same.complete, true);
   assert.equal(same.verdict, "consistent");
+
+  const sourceEnv = Object.fromEntries(Object.entries({ ...process.env, ...env, SBOX_KNOWLEDGE_CACHE: join(tmp, "source-cache") })
+    .filter(([, value]) => value !== undefined));
+  await assert.rejects(exec(process.execPath, ["--import", "tsx", resolve("src/knowledge/smoke.ts"), "--type", type, "--engine", "test", "--format", "markdown"],
+    { env: sourceEnv, timeout: 25_000 }), error => {
+    assert.equal(error.code, 2);
+    assert.match(error.stdout, /# s&box API smoke report/);
+    assert.match(error.stdout, new RegExp(newBuild.id));
+    assert.match(error.stdout, /1 distinct builds?/);
+    return true;
+  });
 });

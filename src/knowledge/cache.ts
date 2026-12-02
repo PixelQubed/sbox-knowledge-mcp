@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { cache, exec } from "./engine.js";
 
-export const worker = fileURLToPath(new URL("./worker.js", import.meta.url));
+const sourceMode = import.meta.url.endsWith(".ts");
+export const worker = fileURLToPath(new URL(sourceMode ? "./worker.ts" : "./worker.js", import.meta.url));
 
 export async function readJson<T>(path: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(path, "utf8")) as T; }
@@ -34,8 +35,9 @@ export async function withStage<T>(parent: string, task: (path: string) => Promi
 export async function runWorker(lock: string, args: string[], environment?: NodeJS.ProcessEnv): Promise<void> {
   const lockPath = join(cache, "locks", `${lock}.sqlite`);
   await mkdir(dirname(lockPath), { recursive: true });
+  const entry = sourceMode ? ["--import", "tsx", worker] : [worker];
   try {
-    await exec(process.execPath, [worker, lockPath, ...args], {
+    await exec(process.execPath, [...entry, lockPath, ...args], {
       timeout: 14 * 60_000, maxBuffer: 1024 * 1024, windowsHide: true,
       env: environment ? { ...process.env, ...environment } : undefined,
     });

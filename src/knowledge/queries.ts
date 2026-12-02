@@ -192,40 +192,49 @@ function memberFacts(member: Member) {
 
 export function smokeSignature(snapshot: Snapshot, fullName: string, member?: string, assembly?: string) {
   const type = findType(snapshot, fullName, assembly);
-  if (!type) return { status: "type-missing" as const };
+  const declarations = new Map<string, DiffEntry>();
+  if (!type) return { result: { status: "type-missing" as const }, declarations };
+  const typeDeclaration = typeFacts(type);
+  addDeclaration(declarations, type, type.Assembly, typeDeclaration);
   const selected = members(type).filter(item => member ? item.DocId === member || item.Name === member :
     ["public", "protected", "protected internal"].includes(item.Accessibility ?? ""));
-  if (member && !selected.length) return { status: "member-missing" as const, assembly: type.Assembly };
-  const facts = selected.map(item => [item.DocId, memberFacts(item)] as const).sort(([a], [b]) => (a ?? "").localeCompare(b ?? ""));
+  if (member && !selected.length) return { result: { status: "member-missing" as const, assembly: type.Assembly }, declarations };
+  const facts = selected.map(item => {
+    const details = memberFacts(item);
+    addDeclaration(declarations, item, type.Assembly, details);
+    return [item.DocId, details] as const;
+  }).sort(([a], [b]) => (a ?? "").localeCompare(b ?? ""));
   const evidence = evidenceFor(snapshot);
-  return { status: "present" as const, assembly: type.Assembly, signature: digest(JSON.stringify([typeFacts(type), facts])),
+  const result = { status: "present" as const, assembly: type.Assembly, signature: digest(JSON.stringify([typeDeclaration, facts])),
     availability: available(snapshot, type, type, evidence),
     ...(member ? { overloads: selected.slice(0, 30).map(item => ({ id: item.DocId, availability: available(snapshot, type, item, evidence) })),
       totalOverloads: selected.length } : { publicMembers: selected.length }) };
+  return { result, declarations };
 }
 
 interface DiffEntry { id: string; obsolete: boolean; signature: Record<string, unknown> }
+
+function addDeclaration(entries: Map<string, DiffEntry>, symbol: Symbol, assembly: string | undefined, facts: Record<string, unknown>): void {
+  const id = `${assembly}/${symbol.DocId}`;
+  entries.set(id, { id, obsolete: !!symbol.Obsolete, signature: facts });
+}
+
 function comparison(snapshot: Snapshot, fullName: string | undefined, includeInternal: boolean): Map<string, DiffEntry> {
   const entries = new Map<string, DiffEntry>();
   for (const assembly of snapshot.assemblies) {
     for (const type of snapshotTypes(snapshot, fullName, assembly.Name)) {
       if ((fullName && type.FullName !== fullName) || (!includeInternal && !type.ExternallyVisible)) continue;
-      const key = (symbol: Symbol) => `${assembly.Name}/${symbol.DocId}`;
-      entries.set(key(type), { id: key(type), obsolete: !!type.Obsolete, signature: typeFacts(type) });
+      addDeclaration(entries, type, assembly.Name, typeFacts(type));
       for (const member of members(type)) {
         if (!includeInternal && !["public", "protected", "protected internal"].includes(member.Accessibility ?? "")) continue;
-        const id = key(member);
-        entries.set(id, { id, obsolete: !!member.Obsolete, signature: memberFacts(member) });
+        addDeclaration(entries, member, assembly.Name, memberFacts(member));
       }
     }
   }
   return entries;
 }
 
-export async function diffApiResult(args: { from: string; to: string; fullName?: string; includeInternal?: boolean; limit?: number }) {
-  const [from, to] = await Promise.all([lookupBuild(args.from), lookupBuild(args.to)]);
-  const before = comparison(from, args.fullName, !!args.includeInternal);
-  const after = comparison(to, args.fullName, !!args.includeInternal);
+export function compareDeclarations(before: ReadonlyMap<string, DiffEntry>, after: ReadonlyMap<string, DiffEntry>, limit = 30) {
   const added = [...after.values()].filter(e => !before.has(e.id));
   const removed = [...before.values()].filter(e => !after.has(e.id));
   const changed = [...after.values()].flatMap(entry => {
@@ -237,11 +246,16 @@ export async function diffApiResult(args: { from: string; to: string; fullName?:
   });
   const obsolete = changed.filter(e => e.obsolete && !before.get(e.id)?.obsolete);
   const revived = changed.filter(e => !e.obsolete && before.get(e.id)?.obsolete);
-  const limit = args.limit ?? 30;
   const list = (entries: DiffEntry[]) => ({ total: entries.length, ids: entries.slice(0, limit).map(e => e.id) });
-  return { from: brief(from.build), to: brief(to.build), added: list(added), removed: list(removed),
+  return { added: list(added), removed: list(removed),
     changed: { ...list(changed), details: changed.slice(0, limit).map(({ id, fields }) => ({ id, fields })) },
     newlyObsolete: list(obsolete), noLongerObsolete: list(revived) };
+}
+
+export async function diffApiResult(args: { from: string; to: string; fullName?: string; includeInternal?: boolean; limit?: number }) {
+  const [from, to] = await Promise.all([lookupBuild(args.from), lookupBuild(args.to)]);
+  return { from: brief(from.build), to: brief(to.build),
+    ...compareDeclarations(comparison(from, args.fullName, !!args.includeInternal), comparison(to, args.fullName, !!args.includeInternal), args.limit) };
 }
 
 export async function diffApi(args: Parameters<typeof diffApiResult>[0]): Promise<string> {

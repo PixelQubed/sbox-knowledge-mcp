@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import test from "node:test";
 import { writeInstalledStore } from "../dist-candidate/knowledge/installed-store.js";
@@ -74,6 +74,13 @@ test("the local reference serves deep links, exact overloads, and mixed-format b
   }
   const diff = await get("diff", { from: before, to: after, name: symbol });
   assert.ok(diff.changed.details.find(entry => entry.id === `Sandbox.Engine/T:${symbol}`).fields.includes("sealed"));
+  const report = await fetch(`${url}api/diff?${new URLSearchParams({ from: before, to: after, name: symbol, format: "markdown" })}`);
+  assert.equal(report.status, 200);
+  assert.match(report.headers.get("Content-Disposition"), /sbox-api-diff\.md/);
+  const reportText = await report.text();
+  assert.match(reportText, new RegExp(before));
+  assert.match(reportText, new RegExp(after));
+  assert.match(reportText, /sealed/);
 
   if (process.env.SBOX_KNOWLEDGE_TEST_BROWSER === "1") {
     const { chromium } = await import("playwright");
@@ -92,6 +99,9 @@ test("the local reference serves deep links, exact overloads, and mixed-format b
       await page.getByRole("heading", { name: "Changed declarations (1)" }).waitFor();
       await page.getByRole("heading", { name: /Base · Fixture release/ }).waitFor();
       await page.getByRole("heading", { name: /Compare · Fixture staging/ }).waitFor();
+      const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download diff report" }).click()]);
+      assert.equal(download.suggestedFilename(), "sbox-api-diff.md");
+      assert.equal(await readFile(await download.path(), "utf8"), reportText);
       await page.setViewportSize({ width: 390, height: 844 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
       assert.deepEqual(errors, []);

@@ -6,6 +6,7 @@ import { httpPolicy } from "./http-policy.js";
 import { root } from "./knowledge/engine.js";
 import { catalog, installedStatus, lookupBuild, prepareInstalled, startInstalled } from "./knowledge/installed.js";
 import { diffApiResult, lookupApiResult, sourceLookup } from "./knowledge/queries.js";
+import { formatDiffReport } from "./knowledge/reports.js";
 
 const staticFiles = new Map([
   ["/", ["index.html", "text/html"]],
@@ -55,9 +56,15 @@ async function api(path: string, params: URLSearchParams, res: ServerResponse): 
     case "/api/source":
       send(res, 200, { text: await sourceLookup({ fullName: required(params, "name"), member, assembly, build, limit: 120 }) });
       return;
-    case "/api/diff":
-      send(res, 200, await diffApiResult({ from: required(params, "from"), to: required(params, "to"), fullName: required(params, "name"), limit: 60 }));
+    case "/api/diff": {
+      const fullName = required(params, "name");
+      const diff = await diffApiResult({ from: required(params, "from"), to: required(params, "to"), fullName, limit: 60 });
+      if (params.get("format") === "markdown") {
+        res.writeHead(200, { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store",
+          "Content-Disposition": 'attachment; filename="sbox-api-diff.md"' }).end(`${formatDiffReport(fullName, diff)}\n`);
+      } else send(res, 200, diff);
       return;
+    }
     default: send(res, 404, { error: "Unknown API route" });
   }
 }

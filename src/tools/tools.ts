@@ -15,6 +15,7 @@ import { currentSnapshot } from "../knowledge/installed.js";
 import { sourceProvenance } from "../knowledge/online.js";
 import { diffApi, knowledgeStatus, lookupApi, refreshKnowledge, sourceLookup } from "../knowledge/queries.js";
 import { smokeApi } from "../knowledge/smoke.js";
+import { formatSmokeReport } from "../knowledge/reports.js";
 
 const exactType = {
   fullName: z.string().describe("Fully qualified installed type name or T: XML documentation ID"),
@@ -26,7 +27,8 @@ const exactType = {
 };
 
 const smokeInput = { fullName: exactType.fullName, member: exactType.member, assembly: exactType.assembly,
-  engines: z.array(z.string()).max(24).optional().describe("Installation aliases from knowledge_status. Omit to check all discovered installations.") };
+  engines: z.array(z.string()).max(24).optional().describe("Configured installation aliases or detected Steam release/staging names. Omit to check all discovered installations."),
+  format: z.enum(["json", "markdown"]).optional().describe("Use markdown for a shareable report without installation paths or raw errors") };
 
 export const tools = {
   smoke_api: {
@@ -195,7 +197,11 @@ export async function handleToolCall(
   args: Record<string, unknown>
 ): Promise<string> {
   switch (name) {
-    case "smoke_api": return JSON.stringify(await smokeApi(z.object(smokeInput).parse(args)), null, 2);
+    case "smoke_api": {
+      const { format, ...request } = z.object(smokeInput).parse(args);
+      const report = await smokeApi(request);
+      return format === "markdown" ? formatSmokeReport(report) : JSON.stringify(report, null, 2);
+    }
     case "knowledge_status": return knowledgeStatus(args.includeBuilds === true);
     case "refresh_knowledge": return refreshKnowledge((args.scope ?? "installed") as "installed" | "online" | "all", args.wait === true);
     case "lookup_api": return lookupApi(z.object(exactType).parse(args));

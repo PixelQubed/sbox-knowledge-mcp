@@ -196,6 +196,12 @@ function browse(record, args, offset) {
 
 function compareCards(before, after, diff, args) {
   view.append(node("h1", args.name));
+  const download = node("a", "Download diff report");
+  download.href = `/api/diff?${new URLSearchParams({ from: diff.from.id, to: diff.to.id, name: args.name, format: "markdown" })}`;
+  download.download = "sbox-api-diff.md";
+  const actions = node("div", undefined, "actions");
+  actions.append(download);
+  view.append(actions);
   const panels = node("div", undefined, "compare-panel");
   for (const [record, label, build] of [[before, "Base", diff.from], [after, "Compare", diff.to]]) {
     const panel = node("article");

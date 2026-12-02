@@ -63,6 +63,7 @@ code, pre { font-family: var(--mono); }
 .symbol-list code { font-size: 13px; }
 .signature, .source { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .compare-controls, .compare-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px; }
+.compare-panel { margin-top: 16px; }
 .compare-controls select { margin-top: 6px; }
 .compare-panel article { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
 .compare-panel article ul { padding-left: 18px; overflow-wrap: anywhere; }
