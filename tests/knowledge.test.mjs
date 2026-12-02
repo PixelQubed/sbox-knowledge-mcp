@@ -64,7 +64,7 @@ test("STDIO build refresh, exact API evidence, concurrent writers and failure re
     namespace Sandbox;
     public class Base { }
     public interface IPublic { }
-    public class Fixture<T> : Base, IPublic where T : class, new() {
+    public ${second ? "sealed " : ""}class Fixture<T> : Base, IPublic where T : class, new() {
       /// <summary>Integer overload</summary>
       ${second ? '[Obsolete("Use the other overload")]' : ""}
       public string Fire(int v) => "";
@@ -72,6 +72,7 @@ test("STDIO build refresh, exact API evidence, concurrent writers and failure re
       public string Fire(string v) => "";
       public U Build<U>(ref U input) where U : struct => input;
       public int Value { get; private set; }
+      public ${second ? "readonly " : ""}int Settings;
       public event Action Updated;
       ${second ? "public void Added() { }" : "public void Removed() { }"}
       private void Hidden() { }
@@ -176,6 +177,8 @@ test("STDIO build refresh, exact API evidence, concurrent writers and failure re
   const diff = JSON.parse(await a.query("diff_api", { from: oldBuild.id, to: newBuild.id, fullName: type }));
   assert.deepEqual(diff.removed.ids, [`Sandbox.Engine/M:${type}.Removed`]);
   assert.deepEqual(diff.newlyObsolete.ids, [`Sandbox.Engine/${overload}`]);
+  assert.ok(diff.changed.details.find(entry => entry.id === `Sandbox.Engine/T:${type}`).fields.includes("sealed"));
+  assert.ok(diff.changed.details.find(entry => entry.id === `Sandbox.Engine/F:${type}.Settings`).fields.includes("readonly"));
   assert.match(await a.query("lookup_api", { fullName: type, build: oldBuild.id, member: "Removed" }), /"matchedMembers": 1/);
 
   const published = join(buildDir, newBuild.id, "build.json");

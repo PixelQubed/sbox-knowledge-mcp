@@ -14,6 +14,7 @@ export interface Attribute {
   FullName: string;
   ConstructorArguments?: (string | number | boolean)[];
   Blob?: string;
+  NamedArguments?: unknown[];
 }
 
 export interface GenericParameter {
@@ -39,6 +40,9 @@ export interface Parameter {
   In?: boolean;
   Ref?: boolean;
   Default?: string;
+  Optional?: boolean;
+  MetadataFlags?: number;
+  Attributes?: Attribute[];
 }
 
 export interface ApiMethod extends ApiMetadata {
@@ -55,6 +59,9 @@ export interface ApiMethod extends ApiMetadata {
   DocId?: string;
   Documentation?: Documentation;
   Attributes?: Attribute[];
+  ReturnAttributes?: Attribute[];
+  CallingConvention?: number;
+  RequiredParameterCount?: number;
   Parameters: Parameter[];
 }
 
@@ -65,6 +72,10 @@ export interface ApiConstructor extends ApiMetadata {
   IsStatic: boolean;
   DeclaringType: string;
   DocId?: string;
+  Attributes?: Attribute[];
+  ReturnAttributes?: Attribute[];
+  CallingConvention?: number;
+  RequiredParameterCount?: number;
   Parameters: Parameter[];
 }
 
@@ -82,6 +93,7 @@ export interface ApiProperty extends ApiMetadata {
   Documentation?: Documentation;
   Attributes?: Attribute[];
   Parameters?: Parameter[];
+  CallingConvention?: number;
   Accessors?: Record<string, ApiMethod>;
 }
 

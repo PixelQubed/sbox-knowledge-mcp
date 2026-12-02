@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { ApiConstructor, ApiField, ApiMethod, ApiProperty, ApiType } from "../index/schema.js";
+import type { ApiConstructor, ApiField, ApiMethod, ApiProperty, ApiType, Attribute, GenericParameter } from "../index/schema.js";
 import { configuration, discover, editorStatus, root } from "./engine.js";
 import { catalog, currentSnapshot, describeBuild, installedProvenance, installedStatus, lookupBuild, prepareInstalled, refreshInstalled, type Snapshot } from "./installed.js";
 import { managedSource, onlineStatus, refreshOnline } from "./online.js";
@@ -141,18 +141,58 @@ export async function sourceLookup(args: { path?: string; fullName?: string; mem
   return `${build ? `Compared with ${describeBuild(build)}${!args.build && !installedStatus().current ? " (last indexed)" : ""}.\n` : ""}${result}`;
 }
 
-interface DiffEntry { id: string; obsolete: boolean; signature: string }
+function attributeFacts(attributes?: Attribute[]): string[] {
+  return (attributes ?? []).filter(a => a.FullName !== "Sandbox.Internal.SourceLocationAttribute")
+    .map(a => JSON.stringify([a.FullName, a.Blob ?? [a.ConstructorArguments, a.NamedArguments]]))
+    .sort();
+}
+
+function genericFacts(parameters?: GenericParameter[]) {
+  return (parameters ?? []).map(parameter => ({ ...parameter, Constraints: [...parameter.Constraints].sort(),
+    Attributes: attributeFacts(parameter.Attributes) }));
+}
+
+function typeFacts(type: ApiType) {
+  return { ...metadata(type), interfaces: [...(type.Interfaces ?? [])].sort(),
+    kind: type.IsInterface ? "interface" : type.IsEnum ? "enum" : type.IsValueType ? "struct" : "class",
+    abstract: !!type.IsAbstract, sealed: !!type.IsSealed, static: !!type.IsStatic,
+    metadataFlags: type.MetadataFlags, externallyVisible: type.ExternallyVisible,
+    genericParameters: genericFacts(type.GenericParameters), attributes: attributeFacts(type.Attributes) };
+}
+
+function memberFacts(member: Member) {
+  const { accessors, ...signature } = shape(member);
+  return { ...signature, metadataFlags: member.MetadataFlags, attributes: attributeFacts(member.Attributes),
+    genericParameters: genericFacts(member.GenericParameters),
+    ...("FieldType" in member && member.MetadataFlags !== undefined ? {
+      readonly: !!(member.MetadataFlags & 0x20), literal: !!(member.MetadataFlags & 0x40),
+    } : {}),
+    ...("IsVirtual" in member ? { virtual: member.IsVirtual, override: member.IsOverride } : {}),
+    ...("IsExtension" in member ? { extension: member.IsExtension } : {}),
+    ...("CallingConvention" in member ? { callingConvention: member.CallingConvention } : {}),
+    ...("RequiredParameterCount" in member ? { requiredParameterCount: member.RequiredParameterCount } : {}),
+    ...("ReturnAttributes" in member ? { returnAttributes: attributeFacts(member.ReturnAttributes) } : {}),
+    ...("Parameters" in member && member.Parameters ? { parameters: member.Parameters.map(parameter => ({ ...parameter,
+      Attributes: attributeFacts(parameter.Attributes) })) } : {}),
+    ...(accessors && "Accessors" in member && member.Accessors ? { accessors: Object.fromEntries(Object.entries(member.Accessors).sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, method]) => [name, { id: method.DocId, visibility: method.Accessibility, obsolete: method.Obsolete,
+        metadataFlags: method.MetadataFlags, attributes: attributeFacts(method.Attributes),
+        returnAttributes: attributeFacts(method.ReturnAttributes), callingConvention: method.CallingConvention }])) } : {}),
+  };
+}
+
+interface DiffEntry { id: string; obsolete: boolean; signature: Record<string, unknown> }
 function comparison(snapshot: Snapshot, fullName: string | undefined, includeInternal: boolean): Map<string, DiffEntry> {
   const entries = new Map<string, DiffEntry>();
   for (const assembly of snapshot.assemblies) {
     for (const type of assembly.Types) {
       if ((fullName && type.FullName !== fullName) || (!includeInternal && !type.ExternallyVisible)) continue;
       const key = (symbol: Symbol) => `${assembly.Name}/${symbol.DocId}`;
-      entries.set(key(type), { id: key(type), obsolete: !!type.Obsolete, signature: JSON.stringify(metadata(type)) });
+      entries.set(key(type), { id: key(type), obsolete: !!type.Obsolete, signature: typeFacts(type) });
       for (const member of members(type)) {
         if (!includeInternal && !["public", "protected", "protected internal"].includes(member.Accessibility ?? "")) continue;
         const id = key(member);
-        entries.set(id, { id, obsolete: !!member.Obsolete, signature: JSON.stringify(shape(member)) });
+        entries.set(id, { id, obsolete: !!member.Obsolete, signature: memberFacts(member) });
       }
     }
   }
@@ -165,11 +205,18 @@ export async function diffApi(args: { from: string; to: string; fullName?: strin
   const after = comparison(to, args.fullName, !!args.includeInternal);
   const added = [...after.values()].filter(e => !before.has(e.id));
   const removed = [...before.values()].filter(e => !after.has(e.id));
-  const changed = [...after.values()].filter(e => before.has(e.id) && before.get(e.id)!.signature !== e.signature);
+  const changed = [...after.values()].flatMap(entry => {
+    const previous = before.get(entry.id);
+    if (!previous) return [];
+    const keys = new Set([...Object.keys(previous.signature), ...Object.keys(entry.signature)]);
+    const fields = [...keys].filter(key => JSON.stringify(previous.signature[key]) !== JSON.stringify(entry.signature[key]));
+    return fields.length ? [{ ...entry, fields }] : [];
+  });
   const obsolete = changed.filter(e => e.obsolete && !before.get(e.id)?.obsolete);
   const revived = changed.filter(e => !e.obsolete && before.get(e.id)?.obsolete);
   const limit = args.limit ?? 30;
   const list = (entries: DiffEntry[]) => ({ total: entries.length, ids: entries.slice(0, limit).map(e => e.id) });
   return JSON.stringify({ from: brief(from.build), to: brief(to.build), added: list(added), removed: list(removed),
-    changed: list(changed), newlyObsolete: list(obsolete), noLongerObsolete: list(revived) }, null, 2);
+    changed: { ...list(changed), details: changed.slice(0, limit).map(({ id, fields }) => ({ id, fields })) },
+    newlyObsolete: list(obsolete), noLongerObsolete: list(revived) }, null, 2);
 }
