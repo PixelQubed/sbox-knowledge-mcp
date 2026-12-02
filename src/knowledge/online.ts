@@ -7,6 +7,7 @@ import { buildDocsIndex, readSources } from "../docs/build-docs-index.js";
 import { publishJson, readJson, runWorker, withStage } from "./cache.js";
 import { cache, configuration, digest, discover, dotnet, exec, root } from "./engine.js";
 import type { Build } from "./installed.js";
+import { nextSourceCheck, sourceDue, sourceScanInterval } from "./source-schedule.js";
 
 type Source = { name: string; url: string; kind: "docs" | "engine" | "example"; subdir?: string; branch?: string };
 interface Revision {
@@ -21,8 +22,20 @@ interface Revision {
   gitDirectory?: string;
   matchedEngineCommit?: string;
   engineMatches?: Record<string, string>;
+  sourceKey?: string;
+  contentKey?: string;
+  engineHint?: string;
+  failures?: number;
 }
-interface OnlineState { attemptedAt?: string; engineHint?: string; sources: Record<string, Revision> }
+interface OnlineState { sources: Record<string, Revision> }
+interface SourceJob {
+  name: string;
+  kind: Revision["kind"];
+  url: string;
+  key: string;
+  hint?: string;
+  update: (previous?: Revision) => Promise<Partial<Revision>>;
+}
 
 const online = join(cache, "online");
 const statePath = join(online, "sources.json");
@@ -32,9 +45,8 @@ const schemaPage = "https://sbox.game/api/schema";
 const engineRepo = "https://github.com/Facepunch/sbox-public";
 const schemaPipeline = join(root, "pipeline/SboxKnowledgePipeline/bin/Release/net10.0/SboxKnowledgePipeline.dll");
 const offline = process.env.SBOX_KNOWLEDGE_OFFLINE === "1";
-const interval = 6 * 60 * 60_000;
 let latest: OnlineState = { sources: {} };
-let pending: Promise<void> | undefined;
+let pending: { task: Promise<void>; force: boolean } | undefined;
 let lastError: string | undefined;
 let onDiskStamp = "";
 
@@ -185,35 +197,48 @@ async function updateSchema(previous?: Revision): Promise<Partial<Revision>> {
   return info;
 }
 
+function dueJobs(state: OnlineState, force: boolean): SourceJob[] {
+  const hint = discover().selected?.sourceCommitHint;
+  const now = Date.now();
+  const queue: SourceJob[] = [
+    { name: "official-schema", kind: "schema", url: schemaPage, key: digest(configuration().schemaUrl ?? schemaPage), update: updateSchema },
+    ...sources().map(spec => ({ ...spec, key: digest(JSON.stringify(spec)), hint: spec.kind === "engine" ? hint : undefined,
+      update: (previous?: Revision) => updateGit(spec, previous, spec.kind === "engine" ? hint : undefined) })),
+  ];
+  return queue.filter(job => sourceDue(state.sources[job.name], job.key, job.hint, now, force));
+}
+
 export async function writeOnline(force: boolean): Promise<void> {
   const state = await readJson<OnlineState>(statePath) ?? { sources: {} };
-  const hint = discover().selected?.sourceCommitHint;
-  const recent = state.attemptedAt && Date.now() - Date.parse(state.attemptedAt) < interval;
-  if (!force && recent && state.engineHint === hint) return;
-  const checkedAt = new Date().toISOString();
-  const specs = !force && recent ? sources().filter(source => source.kind === "engine") : sources();
-  const next: OnlineState = { attemptedAt: !force && recent ? state.attemptedAt : checkedAt, engineHint: hint, sources: { ...state.sources } };
+  const queue = dueJobs(state, force);
+  if (!queue.length) return;
+  const next: OnlineState = { sources: { ...state.sources } };
+  let publication: Promise<void> = Promise.resolve();
   await mkdir(online, { recursive: true });
-  // Keep revisions independently. One unavailable remote leaves other sources usable.
-  const queue = [
-    ...(!force && recent ? [] : [{ name: "official-schema", kind: "schema" as const, url: schemaPage, update: () => updateSchema(state.sources["official-schema"]) }]),
-    ...specs.map(spec => ({ ...spec, update: () => updateGit(spec, state.sources[spec.name], hint) })),
-  ];
   for (let i = 0; i < queue.length; i += 3) {
-    await Promise.all(queue.slice(i, i + 3).map(async spec => {
-      const previous = state.sources[spec.name];
+    await Promise.all(queue.slice(i, i + 3).map(async job => {
+      const previous = next.sources[job.name];
+      const previousContent = previous?.contentKey === job.key || previous?.sourceKey === undefined ? previous : undefined;
+      const attempt = { name: job.name, kind: job.kind, sourceKey: job.key, engineHint: job.hint };
       try {
-        const updated = await spec.update();
-        next.sources[spec.name] = { ...previous, name: spec.name, kind: spec.kind, url: spec.url, checkedAt,
-          ...updated, error: undefined, updatedAt: updated.revision === previous?.revision ? previous?.updatedAt : checkedAt };
+        const updated = await job.update(previousContent);
+        const checkedAt = new Date().toISOString();
+        next.sources[job.name] = { ...previous, ...attempt, url: job.url, checkedAt,
+          ...updated, contentKey: job.key, failures: undefined, error: undefined,
+          updatedAt: updated.revision === previous?.revision ? previous?.updatedAt : checkedAt };
       } catch (error) {
         const failure = error as Error & { stderr?: string; killed?: boolean };
-        const errorText = failure.killed ? `${spec.name} refresh timed out` : failure.stderr?.trim() || failure.message;
-        next.sources[spec.name] = { ...previous, name: spec.name, kind: spec.kind, url: previous?.url ?? spec.url, checkedAt,
+        const errorText = failure.killed ? `${job.name} refresh timed out` : failure.stderr?.trim() || failure.message;
+        const sameJob = previous?.sourceKey === job.key && previous?.engineHint === job.hint;
+        next.sources[job.name] = { ...previous, ...attempt, url: previous?.url ?? job.url, checkedAt: new Date().toISOString(),
+          failures: sameJob ? (previous?.failures ?? 0) + 1 : 1,
           error: errorText.split("\n").filter(Boolean).slice(-3).join(" ").slice(0, 360) || "Source update failed" };
       }
+      // Each finished source is durable even if another update is slow or interrupted.
+      const completed: OnlineState = { sources: { ...next.sources } };
+      publication = publication.then(() => publishJson(statePath, completed));
+      await publication;
     }));
-    await publishJson(statePath, next);
   }
 }
 
@@ -234,25 +259,32 @@ export function readOnlineIfChanged(): void {
 
 export function refreshOnline(force = false): Promise<void> {
   if (offline) return Promise.resolve();
-  if (pending) return pending;
-  pending = runWorker("online", ["online", String(force)]).then(async () => {
+  if (pending) return force && !pending.force ? pending.task.then(() => refreshOnline(true)) : pending.task;
+  if (!force) {
+    readOnlineIfChanged();
+    try { if (!dueJobs(latest, false).length) return Promise.resolve(); }
+    catch (error) { lastError = (error as Error).message; return Promise.resolve(); }
+  }
+  const task = runWorker("online", ["online", String(force)]).then(async () => {
     await readOnline();
     lastError = undefined;
   }).catch(error => { lastError = (error as Error).message; }).finally(() => { pending = undefined; });
-  return pending;
+  pending = { task, force };
+  return task;
 }
 
 export function startOnline(): void {
   void readOnline().catch(error => { lastError = (error as Error).message; });
   if (offline) return;
   setTimeout(() => { void refreshOnline(); }, 2000).unref();
-  setInterval(() => { void refreshOnline(); }, interval).unref();
+  setInterval(() => { void refreshOnline(); }, sourceScanInterval).unref();
 }
 
 export function onlineStatus(build?: Build) {
   readOnlineIfChanged();
   return { offline, refreshing: !!pending, lastError,
-    sources: Object.values(latest.sources).map(source => ({ ...source, correspondence: correspondence(source, build) })) };
+    sources: Object.values(latest.sources).map(({ sourceKey, contentKey, ...source }) => ({ ...source,
+      nextCheckAt: new Date(nextSourceCheck(source)).toISOString(), correspondence: correspondence(source, build) })) };
 }
 
 function matchedRevision(source: Revision, build?: Build): string | undefined {
