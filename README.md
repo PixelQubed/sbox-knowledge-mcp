@@ -118,13 +118,13 @@ npm run start:http
 .\setup.bat -Http
 ```
 
-Then point your client at `http://localhost:3099/mcp`:
+Then point your client at `http://127.0.0.1:3099/mcp`. The HTTP listener accepts loopback connections. A deployment behind a TLS reverse proxy must configure `SBOX_KNOWLEDGE_HTTP_ALLOWED_HOSTS` and `SBOX_KNOWLEDGE_HTTP_TOKEN`, preserve the original Host header, and send the token as an `Authorization: Bearer` header. Use `SBOX_KNOWLEDGE_HTTP_ALLOWED_ORIGINS` for any cross-origin browser clients. These settings leave STDIO available as the default transport.
 
 ```json
 {
   "mcpServers": {
     "sbox-knowledge": {
-      "url": "http://localhost:3099/mcp"
+      "url": "http://127.0.0.1:3099/mcp"
     }
   }
 }
