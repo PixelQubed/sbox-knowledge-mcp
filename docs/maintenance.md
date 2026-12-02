@@ -6,6 +6,8 @@ Use one checkout with Node.js 22.13 or later, Git, and the .NET 10 SDK. `npm ci`
 
 For an existing installation, retain the upstream revision and a copy of the working `dist/` directory before upgrading. From the same checkout, run `npm test` to build and test `dist-candidate/`. Run `node tests/probe.mjs dist-candidate` against the selected real engine, then deploy the tested candidate to `dist/`. Verify `knowledge_status` and an exact query through each registered client. To roll back, stop the affected MCP sessions, restore the saved `dist/` directory, and reconnect.
 
+Run `npm run install:agent-skill` to link the checkout's `sbox-knowledge` skill into Codex, Claude Code, and Antigravity. To select an agent, use `npm run install:agent-skill -- claude` or substitute `codex` or `antigravity`. The links follow the maintained checkout, and the engine's `sbox-cli` bootstrap can update independently. Existing skill directories are preserved. [Antigravity skill locations](https://antigravity.google/docs/skills)
+
 ## Select an installation
 
 Set `SBOX_ENGINE_PATH` to an installation root or configured alias. The next choice is `installation` in the optional, ignored `knowledge.local.json`; `SBOX_KNOWLEDGE_CONFIG` selects another config file. Without either explicit selection, the server checks `FACEPUNCH_ENGINE`, Steam's library and app manifests for app `590830`, then a sole configured installation. `knowledge_status` shows candidates and the selected Steam branch. Each client can select a different installation while sharing the same cache.
